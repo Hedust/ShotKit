@@ -63,6 +63,7 @@ internal sealed class TrayIcon : IDisposable
         var menu = new ContextMenu();
         menu.Items.Add(Item("Képernyőfotó", _hotkeys.Describe(), () => _app.StartCapture()));
         menu.Items.Add(Item("Képernyőfotó 3 mp múlva", _hotkeys.PrintScreen ? "Shift+PrtScn" : "", () => _app.StartCaptureDelayed()));
+        menu.Items.Add(Item("Előző terület újra", _hotkeys.PrintScreen ? "Ctrl+PrtScn" : "", () => _app.StartRepeatArea()));
         menu.Items.Add(Item("Szöveg kiolvasása (OCR)", "Ctrl+Alt+T", () => _app.StartCaptureText()));
 
         var recent = new MenuItem { Header = "Legutóbbi fotók" };
@@ -78,9 +79,7 @@ internal sealed class TrayIcon : IDisposable
         menu.Items.Add(Separator());
 
         menu.Items.Add(Item("Fotók mappája", "", OpenFolder));
-        var autostart = new MenuItem { Header = "Indítás a Windowszal", IsCheckable = true, IsChecked = IsAutostart() };
-        autostart.Click += (_, _) => SetAutostart(autostart.IsChecked);
-        menu.Items.Add(autostart);
+        menu.Items.Add(Item("Beállítások…", "", SettingsWindow.Open));
         if (!_hotkeys.PrintScreen)
             menu.Items.Add(Item("PrtScn átvétele a Windowstól…", "", OpenKeyboardSettings));
         menu.Items.Add(Separator());
@@ -120,13 +119,13 @@ internal sealed class TrayIcon : IDisposable
     private static void OpenKeyboardSettings() =>
         Process.Start(new ProcessStartInfo("ms-settings:easeofaccess-keyboard") { UseShellExecute = true });
 
-    private static bool IsAutostart()
+    internal static bool IsAutostart()
     {
         using var key = Registry.CurrentUser.OpenSubKey(RunKey);
         return key?.GetValue(RunValue) is string;
     }
 
-    private static void SetAutostart(bool on)
+    internal static void SetAutostart(bool on)
     {
         using var key = Registry.CurrentUser.CreateSubKey(RunKey);
         if (on) key.SetValue(RunValue, $"\"{Environment.ProcessPath}\" --background");

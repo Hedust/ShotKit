@@ -15,7 +15,7 @@ namespace ShotKit;
 public partial class ThumbnailWindow : Window
 {
     private const double MaxWidthDip = 244, MaxHeightDip = 190, MinSideDip = 72;
-    private static readonly TimeSpan Linger = TimeSpan.FromSeconds(6);
+    private static TimeSpan Linger => TimeSpan.FromSeconds(Math.Clamp(Settings.Current.ThumbnailSeconds, 2, 60));
 
     private readonly CaptureRecord _record;
     internal MonitorInfo Monitor { get; }

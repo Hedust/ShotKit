@@ -64,6 +64,78 @@ public class SecretDetectorTests
     }
 
     [Fact]
+    public void Email_box_covers_the_whole_address_when_OCR_reads_a_dash_as_em_dash()
+    {
+        // "contact " is 8 characters, so the address starts at x = 80.
+        var f = Assert.Single(Detect("contact ops—team@example.com"));
+        Assert.Equal("E-mail", f.Kind);
+        Assert.True(f.Box.Left <= 80, $"box should start at 'ops', was {f.Box}");
+    }
+
+    [Theory]
+    [InlineData("20260901-120000-000.raw.png", 30, true)]
+    [InlineData("20260901-120000-000-2.png", 30, true)]
+    [InlineData("20260901-120000-000.json", 30, true)]
+    [InlineData("20261025-120000-000.raw.png", 30, false)] // younger than the retention
+    [InlineData("20261001-120000-000.raw.png", 0, false)]  // 0 = keep forever
+    [InlineData("vacation.png", 30, false)]                // the user's own file in a custom folder
+    [InlineData("20260901-120000-000.raw.png.bak", 30, false)] // not our exact name pattern
+    public void Retention_deletes_only_old_ShotKit_files(string name, int days, bool expired)
+    {
+        Assert.Equal(expired, Storage.IsExpired(name, new System.DateTime(2026, 10, 30), days));
+    }
+
+    [Fact]
+    public void Cleanup_removes_old_captures_and_keeps_everything_else()
+    {
+        string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "shotkit-test-" + System.Guid.NewGuid().ToString("N"));
+        string old = System.IO.Path.Combine(root, "2020-01"), fresh = System.IO.Path.Combine(root, System.DateTime.Now.ToString("yyyy-MM"));
+        System.IO.Directory.CreateDirectory(old);
+        System.IO.Directory.CreateDirectory(fresh);
+        string now = System.DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
+        foreach (var f in new[] { "20200101-120000-000.raw.png", "20200101-120000-000.png", "20200101-120000-000.json" })
+            System.IO.File.WriteAllText(System.IO.Path.Combine(old, f), "x");
+        System.IO.File.WriteAllText(System.IO.Path.Combine(old, "notes.txt"), "user file");
+        System.IO.File.WriteAllText(System.IO.Path.Combine(fresh, now + ".raw.png"), "x");
+        try
+        {
+            int deleted = Storage.Cleanup(30, new[] { root });
+            Assert.Equal(1, deleted);
+            Assert.Equal(new[] { "notes.txt" }, System.IO.Directory.GetFiles(old).Select(System.IO.Path.GetFileName));
+            Assert.True(System.IO.File.Exists(System.IO.Path.Combine(fresh, now + ".raw.png")));
+        }
+        finally
+        {
+            System.IO.Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Save_folder_inside_OneDrive_is_refused_even_through_a_junction()
+    {
+        string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "shotkit-test-" + System.Guid.NewGuid().ToString("N"));
+        string synced = System.IO.Path.Combine(root, "FakeOneDrive"), link = System.IO.Path.Combine(root, "Shots");
+        System.IO.Directory.CreateDirectory(System.IO.Path.Combine(synced, "Pictures"));
+        string? saved = System.Environment.GetEnvironmentVariable("OneDrive");
+        System.Environment.SetEnvironmentVariable("OneDrive", synced);
+        try
+        {
+            using (var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{synced}\"") { CreateNoWindow = true, UseShellExecute = false }))
+                p!.WaitForExit();
+            Assert.NotNull(Settings.FolderProblem(System.IO.Path.Combine(synced, "Pictures")));
+            Assert.NotNull(Settings.FolderProblem(System.IO.Path.Combine(link, "Pictures")));
+            Assert.Null(Settings.FolderProblem(root));
+            Assert.NotNull(Settings.FolderProblem(@"\\server\share\shots"));
+        }
+        finally
+        {
+            System.Environment.SetEnvironmentVariable("OneDrive", saved);
+            if (System.IO.Directory.Exists(link)) System.IO.Directory.Delete(link); // removes the junction only
+            System.IO.Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Password_in_connection_string_is_found()
     {
         Assert.Contains(Detect("postgres://admin:S3cretPass@db:5432/app"), f => f.Kind == "Jelszó a kapcsolatban");

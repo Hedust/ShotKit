@@ -107,16 +107,16 @@ public partial class EditorWindow : Window
         CopyTextBtn.Click += (_, _) => CopyText();
         BeautyBtn.Click += (_, _) => CycleBeauty();
         FindingsRedactBtn.Click += (_, _) => AutoRedact();
-        FindingsDismissBtn.Click += (_, _) => FindingsBar.Visibility = Visibility.Collapsed;
+        FindingsDismissBtn.Click += (_, _) => ClearSuggestions();
         Loaded += async (_, _) =>
         {
-            // Reuse the thumbnail's background detection; tell the user if it found something.
+            // Reuse the thumbnail's background detection and let the user review each finding.
+            if (!Settings.Current.SmartRedact && _record.FindingsTask == null) return;
             var findings = await OcrService.FindSecretsAsync(_record);
-            if (findings.Count > 0 && !_redactedOnce)
-            {
-                FindingsText.Text = $"⚠  {findings.Count} lehetséges titkot vagy személyes adatot találtam a képen.";
-                FindingsBar.Visibility = Visibility.Visible;
-            }
+            if (_redactedOnce) return;
+            ShowSuggestions(findings);
+            // Reviewing needs clicks on the boxes; switch to selection unless the user already started drawing.
+            if (Surface.Suggestions.Count > 0 && _items.Count == 0) SelectTool(Tool.Select);
         };
         UndoBtn.Click += (_, _) => Undo();
         RedoBtn.Click += (_, _) => Redo();
@@ -267,6 +267,17 @@ public partial class EditorWindow : Window
             if (_tool == Tool.Text) { e.Handled = true; return; }
         }
         _down = _last = p;
+
+        // Reviewing findings (selection tool): a click on a suggested box toggles whether it gets covered.
+        // Drawing tools keep working on top of suggestions, e.g. a manual redaction over the same text.
+        if (_tool == Tool.Select && HitTest(p) == null && Surface.Suggestions.FindLast(sg => sg.Box.Contains(p)) is { } hit)
+        {
+            hit.Chosen = !hit.Chosen;
+            UpdateFindingsBar();
+            Surface.InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
 
         if (e.ClickCount == 2 && HitTest(p) is TextAnnotation ta)
         {
@@ -648,23 +659,65 @@ public partial class EditorWindow : Window
 
     private bool _redactedOnce;
 
-    /// <summary>Covers every detected possible secret with a solid box (one undo step).</summary>
+    private void ShowSuggestions(List<Finding> findings)
+    {
+        var bounds = new Rect(0, 0, _image.PixelWidth, _image.PixelHeight);
+        Surface.Suggestions.Clear();
+        foreach (var f in findings)
+        {
+            var r = Rect.Intersect(f.Box, bounds);
+            if (r.IsEmpty || _items.OfType<RedactAnnotation>().Any(a => a.R.Contains(r))) continue;
+            Surface.Suggestions.Add(new Suggestion { Box = r, Kind = f.Kind });
+        }
+        Surface.InvalidateVisual();
+        UpdateFindingsBar();
+    }
+
+    private void UpdateFindingsBar()
+    {
+        int all = Surface.Suggestions.Count, chosen = Surface.Suggestions.Count(sg => sg.Chosen);
+        FindingsBar.Visibility = all > 0 ? Visibility.Visible : Visibility.Collapsed;
+        FindingsText.Text = $"⚠  {all} lehetséges titok · kattints arra, amit nem kell kitakarni";
+        FindingsRedactBtn.Content = $"Kitakarás ({chosen})";
+        FindingsRedactBtn.IsEnabled = chosen > 0;
+    }
+
+    private void ClearSuggestions()
+    {
+        Surface.Suggestions.Clear();
+        Surface.InvalidateVisual();
+        FindingsBar.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// Covers the chosen suggestions with solid boxes (one undo step). Without open suggestions (bar dismissed,
+    /// detection still running, smart redaction off) it detects now and covers everything found.
+    /// </summary>
     private async void AutoRedact()
     {
         CommitText();
         AutoRedactBtn.IsEnabled = false;
         try
         {
-            var findings = await OcrService.FindSecretsAsync(_record);
-            FindingsBar.Visibility = Visibility.Collapsed;
-            var bounds = new Rect(0, 0, _image.PixelWidth, _image.PixelHeight);
-            var fresh = findings
-                .Select(f => Rect.Intersect(f.Box, bounds))
-                .Where(r => !r.IsEmpty && !_items.OfType<RedactAnnotation>().Any(a => a.R.Contains(r)))
-                .ToList();
+            List<Rect> boxes;
+            int total;
+            if (Surface.Suggestions.Count > 0)
+            {
+                boxes = Surface.Suggestions.Where(sg => sg.Chosen).Select(sg => sg.Box).ToList();
+                total = Surface.Suggestions.Count;
+            }
+            else
+            {
+                var findings = await OcrService.FindSecretsAsync(_record);
+                var bounds = new Rect(0, 0, _image.PixelWidth, _image.PixelHeight);
+                boxes = findings.Select(f => Rect.Intersect(f.Box, bounds)).Where(r => !r.IsEmpty).ToList();
+                total = findings.Count;
+            }
+            ClearSuggestions();
+            var fresh = boxes.Where(r => !_items.OfType<RedactAnnotation>().Any(a => a.R.Contains(r))).ToList();
             if (fresh.Count == 0)
             {
-                ShowToast(findings.Count == 0 ? "Nem találtam titkot — azért nézd át szemmel" : "Már minden ki van takarva");
+                ShowToast(total == 0 ? "Nem találtam titkot — azért nézd át szemmel" : "Nincs több kitakarnivaló");
                 return;
             }
             PushUndo();

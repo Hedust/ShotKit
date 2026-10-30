@@ -298,7 +298,7 @@ internal sealed class OverlayWindow : Window
         if (_moved && _selection.Width >= 2 && _selection.Height >= 2)
             _session.Finish(this, _selection);
         else if (_hover is { } win)
-            _session.Finish(this, win);
+            _session.Finish(this, win, isWindow: true);
         else
             _session.Finish(this, FullRect);
         e.Handled = true;

@@ -7,7 +7,11 @@ using System.Windows.Media.Imaging;
 
 namespace ShotKit;
 
-internal sealed record CaptureResult(BitmapSource Bitmap, MonitorInfo Monitor);
+/// <param name="ScreenRect">The captured screen area in virtual-screen pixels.</param>
+/// <param name="Offset">Where <paramref name="ScreenRect"/>'s top-left sits in <paramref name="Bitmap"/> (window shadow padding).</param>
+/// <param name="UiaFindings">App text read through UI Automation when the screen was frozen (screen coordinates).</param>
+internal sealed record CaptureResult(BitmapSource Bitmap, MonitorInfo Monitor, Int32Rect ScreenRect, Vector Offset = default,
+    System.Threading.Tasks.Task<List<Finding>>? UiaFindings = null);
 
 /// <summary>Freezes every monitor, shows one overlay per monitor, and returns the chosen region.</summary>
 internal sealed class CaptureSession
@@ -15,6 +19,9 @@ internal sealed class CaptureSession
     private static CaptureSession? _active;
     private readonly List<OverlayWindow> _overlays = new();
     private readonly Action<CaptureResult?> _done;
+    private List<WindowInfo> _windows = new();
+    private System.Threading.Tasks.Task<List<Finding>>? _uia;
+    private bool _remember = true;
     private bool _finished;
 
     private CaptureSession(Action<CaptureResult?> done) => _done = done;
@@ -35,7 +42,8 @@ internal sealed class CaptureSession
         Finish(o, ScreenCapture.Intersect(region, new Int32Rect(0, 0, o.Bitmap.PixelWidth, o.Bitmap.PixelHeight)) ?? region);
     }
 
-    public static void Start(Action<CaptureResult?> done)
+    /// <param name="rememberArea">False for OCR text captures, so Ctrl+PrtScn keeps repeating the last screenshot.</param>
+    public static void Start(Action<CaptureResult?> done, bool rememberArea = true)
     {
         if (_active != null) return;
         var sw = Stopwatch.StartNew();
@@ -44,10 +52,10 @@ internal sealed class CaptureSession
         var monitors = ScreenCapture.GetMonitors();
         var (desktop, virt) = ScreenCapture.CaptureVirtualScreen();
         long blitMs = sw.ElapsedMilliseconds;
-        var windows = ScreenCapture.GetWindowRects();
+        var windows = ScreenCapture.GetWindows();
         var cursorMonitor = ScreenCapture.MonitorAtCursor(monitors);
 
-        var session = new CaptureSession(done);
+        var session = new CaptureSession(done) { _windows = windows, _remember = rememberArea, _uia = UiaText.StartSnapshot(virt) };
         _active = session;
         var desktopRect = new Int32Rect(0, 0, desktop.PixelWidth, desktop.PixelHeight);
 
@@ -61,7 +69,7 @@ internal sealed class CaptureSession
             frozen.Freeze();
 
             var winRects = windows
-                .Select(w => ScreenCapture.Intersect(w, m.Bounds))
+                .Select(w => ScreenCapture.Intersect(w.Bounds, m.Bounds))
                 .Where(r => r != null)
                 .Select(r => new Int32Rect(r!.Value.X - m.Bounds.X, r.Value.Y - m.Bounds.Y, r.Value.Width, r.Value.Height))
                 .ToList();
@@ -80,13 +88,51 @@ internal sealed class CaptureSession
         Log.Write($"capture: blit {blitMs} ms, overlays visible {sw.ElapsedMilliseconds} ms, {monitors.Count} monitor(s)");
     }
 
-    public void Finish(OverlayWindow source, Int32Rect regionPx)
+    public void Finish(OverlayWindow source, Int32Rect regionPx, bool isWindow = false)
     {
         if (_finished) return;
         _finished = true;
-        var bitmap = ScreenCapture.Crop(source.Bitmap, regionPx);
+        var m = source.Monitor;
+        var screen = new Int32Rect(m.Bounds.X + regionPx.X, m.Bounds.Y + regionPx.Y, regionPx.Width, regionPx.Height);
+        var window = isWindow ? _windows.Find(w => w.Bounds.Equals(screen)) : null;
+        var result = Build(ScreenCapture.Crop(source.Bitmap, regionPx), m, screen, window) with { UiaFindings = _uia };
         CloseAll();
-        _done(new CaptureResult(bitmap, source.Monitor));
+        if (_remember) Remember(screen, isWindow);
+        _done(result);
+    }
+
+    /// <summary>"Capture previous area": grabs the same screen rectangle again without an overlay.</summary>
+    public static CaptureResult? CaptureArea(Int32Rect screen, bool wasWindow)
+    {
+        Clock.Restart();
+        if (ScreenCapture.Intersect(screen, ScreenCapture.VirtualScreen) is not { } shown || shown.Width < 2 || shown.Height < 2)
+            return null; // monitor layout changed
+        var bitmap = ScreenCapture.CaptureRect(shown);
+        var uia = UiaText.StartSnapshot(shown);
+        var monitors = ScreenCapture.GetMonitors();
+        int cx = shown.X + shown.Width / 2, cy = shown.Y + shown.Height / 2;
+        var monitor = monitors.Find(mo => mo.Contains(cx, cy)) ?? monitors.Find(mo => mo.IsPrimary) ?? monitors[0];
+        // Same window still there with the same frame? Decorate it again so before/after shots match.
+        var window = wasWindow ? ScreenCapture.GetWindows().Find(w => w.Bounds.Equals(shown)) : null;
+        return Build(bitmap, monitor, shown, window) with { UiaFindings = uia };
+    }
+
+    private static CaptureResult Build(BitmapSource bitmap, MonitorInfo monitor, Int32Rect screen, WindowInfo? window)
+    {
+        if (window != null && Settings.Current.WindowShadow && WindowShot.CanDecorate(window, monitor))
+        {
+            var decorated = WindowShot.Decorate(bitmap, monitor.Scale, out var offset);
+            return new CaptureResult(decorated, monitor, screen, offset);
+        }
+        return new CaptureResult(bitmap, monitor, screen);
+    }
+
+    private static void Remember(Int32Rect screen, bool isWindow)
+    {
+        var s = Settings.Current;
+        s.LastArea = new[] { screen.X, screen.Y, screen.Width, screen.Height };
+        s.LastAreaWasWindow = isWindow;
+        System.Threading.Tasks.Task.Run(s.Save); // keep disk I/O off the capture path
     }
 
     public void Cancel()

@@ -42,6 +42,16 @@ public partial class App : Application
             DevHarness.OcrTest(e.Args[1], e.Args.Length >= 3 ? e.Args[2] : null);
             return;
         }
+        if (e.Args.Length >= 2 && e.Args[0] == "--uiatest")
+        {
+            DevHarness.UiaTest(e.Args[1]);
+            return;
+        }
+        if (e.Args.Length >= 2 && e.Args[0] == "--uia-fixture")
+        {
+            DevHarness.UiaFixture(e.Args[1]);
+            return;
+        }
         if (e.Args.Length >= 2 && e.Args[0] == "--hooktest")
         {
             DevHarness.HookTest(e.Args[1]);
@@ -54,6 +64,7 @@ public partial class App : Application
         }
 
         _mutex = new Mutex(true, MutexName, out bool first);
+        if (first) Settings.Load();
         _signal = new EventWaitHandle(false, EventResetMode.AutoReset, SignalName);
         if (!first)
         {
@@ -77,6 +88,7 @@ public partial class App : Application
         _hotkeys.Capture += StartCapture;
         _hotkeys.CaptureDelayed += StartCaptureDelayed;
         _hotkeys.CaptureText += StartCaptureText;
+        _hotkeys.CaptureRepeat += StartRepeatArea;
         var status = _hotkeys.Register();
 
         _tray = new TrayIcon(this, status);
@@ -94,6 +106,35 @@ public partial class App : Application
 
         // Warm up WPF rendering + JIT for the hot path so the first PrtScn is instant.
         Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, Warmup);
+
+        // Retention: once shortly after startup, then every few hours.
+        var cleanup = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
+        cleanup.Tick += (_, _) =>
+        {
+            cleanup.Interval = TimeSpan.FromHours(3);
+            RunCleanup();
+        };
+        cleanup.Start();
+    }
+
+    internal static void RunCleanup()
+    {
+        int days = Settings.Current.RetentionDays;
+        if (days > 0) System.Threading.Tasks.Task.Run(() => Storage.Cleanup(days));
+    }
+
+    /// <summary>Ctrl+PrtScn: the same screen area again, no overlay. Falls back to a normal capture.</summary>
+    public void StartRepeatArea()
+    {
+        if (CaptureSession.IsActive) return;
+        var a = Settings.Current.LastArea;
+        var result = a is { Length: 4 } ? CaptureSession.CaptureArea(new Int32Rect(a[0], a[1], a[2], a[3]), Settings.Current.LastAreaWasWindow) : null;
+        if (result == null)
+        {
+            StartCapture();
+            return;
+        }
+        OnCaptured(result);
     }
 
     public void StartCapture()
@@ -106,7 +147,7 @@ public partial class App : Application
     public void StartCaptureText()
     {
         if (CaptureSession.IsActive) return;
-        CaptureSession.Start(async result =>
+        CaptureSession.Start(rememberArea: false, done: async result =>
         {
             if (result == null) return;
             string? text = await OcrService.ReadTextAsync(result.Bitmap);
@@ -144,10 +185,15 @@ public partial class App : Application
     internal static (CaptureRecord Record, ThumbnailWindow Thumbnail) Deliver(CaptureResult result)
     {
         var record = Storage.Create(result.Bitmap, result.Monitor.Scale);
+        // App text was read when the screen froze; keep what lies inside the capture, in image coordinates.
+        if (result.UiaFindings != null)
+            record.UiaTask = result.UiaFindings.ContinueWith(t => UiaText.ToImage(t.Result, result.ScreenRect, result.Offset),
+                System.Threading.Tasks.TaskContinuationOptions.OnlyOnRanToCompletion);
         ClipboardService.CopyImage(result.Bitmap);
         var thumb = ThumbnailManager.Show(record, result.Monitor);
         Log.Write($"capture: delivered {result.Bitmap.PixelWidth}x{result.Bitmap.PixelHeight} in {CaptureSession.Clock.ElapsedMilliseconds} ms since hotkey");
 
+        if (!Settings.Current.SmartRedact) return (record, thumb);
         // Local OCR looks for possible secrets in the background; the thumbnail offers one-click redaction.
         OcrService.FindSecretsAsync(record).ContinueWith(t =>
         {
@@ -168,7 +214,7 @@ public partial class App : Application
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var (bmp, _) = ScreenCapture.CaptureVirtualScreen();
             var small = ScreenCapture.Crop(bmp, new Int32Rect(0, 0, Math.Min(64, bmp.PixelWidth), Math.Min(64, bmp.PixelHeight)));
-            ScreenCapture.GetWindowRects();
+            ScreenCapture.GetWindows();
             var monitor = ScreenCapture.GetMonitors()[0];
             Storage.EncodePng(small);
 

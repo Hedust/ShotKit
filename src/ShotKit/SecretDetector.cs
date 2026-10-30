@@ -39,7 +39,8 @@ internal static class SecretDetector
         new("Jelszó a kapcsolatban", new Regex(@"://[^\s:/@]+:([^\s@/]{3,})@", Opt)),
         // KEY=value assignments whose key name says "secret"; only the value is hidden.
         new("Titkos érték", new Regex(@"(?i)\b[\w.\-]*(?:secret|token|passw(?:or)?d|pwd|api[_\-]?key|apikey|access[_\-]?key|private[_\-]?key|auth|credential)[\w.\-]*\s*[:=]\s*[""']?([^\s""']{6,})", Opt)),
-        new("E-mail", new Regex(@"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", Opt)),
+        // OCR often reads "-" as an en/em dash; without them the box would start mid-address.
+        new("E-mail", new Regex(@"\b[A-Za-z0-9._%+\-‐-―]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", Opt)),
         new("IP-cím", new Regex(@"\b(?:\d{1,3}\.){3}\d{1,3}\b", Opt), Validate: IsPublicIPv4),
         new("Kártyaszám", new Regex(@"\b(?:\d[ \-]?){12,18}\d\b", Opt), Validate: IsLuhn),
     };
@@ -63,37 +64,49 @@ internal static class SecretDetector
                 sb.Append(w.Text);
                 spans.Add((start, sb.Length, w));
             }
-            string text = sb.ToString();
-
-            var covered = new List<(int, int)>();
-            foreach (var rule in Rules)
+            foreach (var m in Scan(sb.ToString()))
             {
-                foreach (Match m in rule.Pattern.Matches(text))
-                {
-                    var g = m.Groups.Count > 1 && m.Groups[1].Success ? m.Groups[1] : m.Groups[0];
-                    if (rule.Validate != null && !rule.Validate(g.Value)) continue;
-                    if (covered.Any(c => g.Index < c.Item2 && c.Item1 < g.Index + g.Length)) continue;
-                    var box = BoxFor(spans, g.Index, g.Index + g.Length);
-                    if (box.IsEmpty) continue;
-                    covered.Add((g.Index, g.Index + g.Length));
-                    findings.Add(new Finding(rule.Kind, box, rule.Certain));
-                }
-            }
-
-            // Suspicious high-entropy words that no rule claimed (possible unknown tokens).
-            foreach (var (start, end, word) in spans)
-            {
-                if (covered.Any(c => start < c.Item2 && c.Item1 < end)) continue;
-                string t = word.Text.Trim('"', '\'', ',', ';', '(', ')');
-                int eq = t.IndexOf('=');
-                if (eq >= 0) t = t[(eq + 1)..];
-                if (!LooksLikeSecret(t)) continue;
-                var box = BoxFor(spans, start, end);
-                findings.Add(new Finding("Gyanús karaktersor", box, Certain: false));
+                var box = BoxFor(spans, m.Start, m.Start + m.Length);
+                if (!box.IsEmpty) findings.Add(new Finding(m.Kind, box, m.Certain));
             }
         }
         return Merge(findings);
     }
+
+    /// <summary>A secret-looking span in plain text (character offsets).</summary>
+    internal readonly record struct TextMatch(string Kind, int Start, int Length, bool Certain);
+
+    /// <summary>Rule matches plus unclaimed high-entropy words in one line of text.</summary>
+    internal static List<TextMatch> Scan(string text)
+    {
+        var result = new List<TextMatch>();
+        var covered = new List<(int, int)>();
+        foreach (var rule in Rules)
+        {
+            foreach (Match m in rule.Pattern.Matches(text))
+            {
+                var g = m.Groups.Count > 1 && m.Groups[1].Success ? m.Groups[1] : m.Groups[0];
+                if (rule.Validate != null && !rule.Validate(g.Value)) continue;
+                if (covered.Any(c => g.Index < c.Item2 && c.Item1 < g.Index + g.Length)) continue;
+                covered.Add((g.Index, g.Index + g.Length));
+                result.Add(new TextMatch(rule.Kind, g.Index, g.Length, rule.Certain));
+            }
+        }
+
+        // Suspicious high-entropy words that no rule claimed (possible unknown tokens).
+        foreach (Match word in Word.Matches(text))
+        {
+            int start = word.Index, end = word.Index + word.Length;
+            if (covered.Any(c => start < c.Item2 && c.Item1 < end)) continue;
+            string t = word.Value.Trim('"', '\'', ',', ';', '(', ')');
+            int eq = t.IndexOf('=');
+            if (eq >= 0) t = t[(eq + 1)..];
+            if (LooksLikeSecret(t)) result.Add(new TextMatch("Gyanús karaktersor", start, end - start, false));
+        }
+        return result;
+    }
+
+    private static readonly Regex Word = new(@"\S+", Opt);
 
     private static bool LooksLikeSecret(string t)
     {
@@ -147,7 +160,7 @@ internal static class SecretDetector
         return box;
     }
 
-    private static List<Finding> Merge(List<Finding> list)
+    internal static List<Finding> Merge(List<Finding> list)
     {
         var result = new List<Finding>();
         foreach (var f in list.OrderByDescending(f => f.Certain))

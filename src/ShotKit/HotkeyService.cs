@@ -20,7 +20,7 @@ internal sealed record HotkeyStatus(bool PrintScreen, bool Fallback, bool Window
 /// </summary>
 internal sealed class HotkeyService : IDisposable
 {
-    private const int IdPrintScreen = 1, IdFallback = 2, IdDelayed = 3, IdText = 4;
+    private const int IdPrintScreen = 1, IdFallback = 2, IdDelayed = 3, IdText = 4, IdRepeat = 5;
     private readonly HwndSource _source;
     private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
     private Native.LowLevelKeyboardProc? _hookProc; // field keeps the delegate alive while native code holds it
@@ -33,6 +33,7 @@ internal sealed class HotkeyService : IDisposable
     public event Action? Capture;
     public event Action? CaptureDelayed;
     public event Action? CaptureText;
+    public event Action? CaptureRepeat;
 
     public HotkeyService()
     {
@@ -55,6 +56,7 @@ internal sealed class HotkeyService : IDisposable
         // Always keep a fallback so the app is usable even when PrtScn belongs to Windows or another tool.
         bool fb = Native.RegisterHotKey(_source.Handle, IdFallback, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, 0x53 /* S */);
         Native.RegisterHotKey(_source.Handle, IdDelayed, Native.MOD_SHIFT | Native.MOD_NOREPEAT, Native.VK_SNAPSHOT);
+        Native.RegisterHotKey(_source.Handle, IdRepeat, Native.MOD_CONTROL | Native.MOD_NOREPEAT, Native.VK_SNAPSHOT);
         Native.RegisterHotKey(_source.Handle, IdText, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, 0x54 /* T */);
         // RegisterHotKey stays as a backup: the hook gets no input while an elevated (admin) window has focus.
         var status = new HotkeyStatus(ps || hook, fb, windowsOwns, hook);
@@ -107,13 +109,13 @@ internal sealed class HotkeyService : IDisposable
             bool down = m == Native.WM_KEYDOWN || m == Native.WM_SYSKEYDOWN;
             if (down && !_printScreenHeld)
             {
-                // Alt/Ctrl/Win+PrtScn stay with Windows (Alt+PrtScn copies the active window).
-                if (Pressed(Native.VK_MENU) || Pressed(Native.VK_CONTROL) || Pressed(Native.VK_LWIN) || Pressed(Native.VK_RWIN))
+                // Alt/Win+PrtScn stay with Windows (Alt+PrtScn copies the active window), and so does Ctrl+Shift.
+                bool ctrl = Pressed(Native.VK_CONTROL), shift = Pressed(Native.VK_SHIFT);
+                if (Pressed(Native.VK_MENU) || Pressed(Native.VK_LWIN) || Pressed(Native.VK_RWIN) || (ctrl && shift))
                     return Native.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
                 _printScreenHeld = true;
                 HookHits++;
-                bool shift = Pressed(Native.VK_SHIFT);
-                _dispatcher.BeginInvoke(() => (shift ? CaptureDelayed : Capture)?.Invoke());
+                _dispatcher.BeginInvoke(() => (ctrl ? CaptureRepeat : shift ? CaptureDelayed : Capture)?.Invoke());
                 return (IntPtr)1;
             }
             if (_printScreenHeld)
@@ -133,6 +135,7 @@ internal sealed class HotkeyService : IDisposable
         {
             int id = wParam.ToInt32();
             if (id == IdDelayed) CaptureDelayed?.Invoke();
+            else if (id == IdRepeat) CaptureRepeat?.Invoke();
             else if (id == IdText) CaptureText?.Invoke();
             else Capture?.Invoke();
             handled = true;
@@ -147,6 +150,7 @@ internal sealed class HotkeyService : IDisposable
         Native.UnregisterHotKey(_source.Handle, IdFallback);
         Native.UnregisterHotKey(_source.Handle, IdDelayed);
         Native.UnregisterHotKey(_source.Handle, IdText);
+        Native.UnregisterHotKey(_source.Handle, IdRepeat);
         _source.Dispose();
     }
 }

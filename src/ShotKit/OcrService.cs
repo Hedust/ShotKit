@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Media.Imaging;
 
@@ -11,12 +12,17 @@ internal static class OcrService
     {
         if (record.FindingsTask != null) return record.FindingsTask;
         var bitmap = record.LoadBitmap();
-        record.FindingsTask = Task.Run(() =>
+        var uia = record.UiaTask;
+        record.FindingsTask = Task.Run(async () =>
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var ocr = WinOcr.Recognize(bitmap, preferEnglish: true);
             var findings = ocr == null ? new List<Finding>() : SecretDetector.Detect(ocr);
-            Log.Write($"detect: {findings.Count} finding(s) in {sw.ElapsedMilliseconds} ms ({(ocr == null ? "ocr unavailable" : ocr.Language)})");
+            int fromOcr = findings.Count;
+            // UI Automation sees lines OCR drops; a hung app must not hold the result back.
+            if (uia != null && await Task.WhenAny(uia, Task.Delay(2500)) == uia && uia.Status == TaskStatus.RanToCompletion)
+                findings = SecretDetector.Merge(findings.Concat(uia.Result).ToList());
+            Log.Write($"detect: {findings.Count} finding(s) ({fromOcr} from OCR) in {sw.ElapsedMilliseconds} ms ({(ocr == null ? "ocr unavailable" : ocr.Language)})");
             return findings;
         });
         return record.FindingsTask;

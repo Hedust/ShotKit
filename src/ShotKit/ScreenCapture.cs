@@ -22,6 +22,9 @@ internal sealed class MonitorInfo
         x >= Bounds.X && y >= Bounds.Y && x < Bounds.X + Bounds.Width && y < Bounds.Y + Bounds.Height;
 }
 
+/// <summary>A visible top-level window: frame bounds in physical pixels (without the DWM shadow).</summary>
+internal sealed record WindowInfo(IntPtr Handle, Int32Rect Bounds, bool Maximized, string ClassName);
+
 internal static class ScreenCapture
 {
     public static List<MonitorInfo> GetMonitors()
@@ -57,10 +60,18 @@ internal static class ScreenCapture
     /// <summary>One BitBlt of the whole virtual desktop; every monitor is cropped from it.</summary>
     public static (BitmapSource Bitmap, Int32Rect Virtual) CaptureVirtualScreen()
     {
-        int x = Native.GetSystemMetrics(Native.SM_XVIRTUALSCREEN);
-        int y = Native.GetSystemMetrics(Native.SM_YVIRTUALSCREEN);
-        int w = Native.GetSystemMetrics(Native.SM_CXVIRTUALSCREEN);
-        int h = Native.GetSystemMetrics(Native.SM_CYVIRTUALSCREEN);
+        var v = VirtualScreen;
+        return (CaptureRect(v), v);
+    }
+
+    public static Int32Rect VirtualScreen => new(
+        Native.GetSystemMetrics(Native.SM_XVIRTUALSCREEN), Native.GetSystemMetrics(Native.SM_YVIRTUALSCREEN),
+        Native.GetSystemMetrics(Native.SM_CXVIRTUALSCREEN), Native.GetSystemMetrics(Native.SM_CYVIRTUALSCREEN));
+
+    /// <summary>BitBlt of one screen rectangle (virtual-screen pixels).</summary>
+    public static BitmapSource CaptureRect(Int32Rect r)
+    {
+        int x = r.X, y = r.Y, w = r.Width, h = r.Height;
 
         IntPtr screenDc = Native.GetDC(IntPtr.Zero);
         IntPtr memDc = Native.CreateCompatibleDC(screenDc);
@@ -72,7 +83,7 @@ internal static class ScreenCapture
             Native.SelectObject(memDc, old);
             var src = Imaging.CreateBitmapSourceFromHBitmap(hbmp, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
             src.Freeze();
-            return (src, new Int32Rect(x, y, w, h));
+            return src;
         }
         finally
         {
@@ -95,10 +106,10 @@ internal static class ScreenCapture
         return bmp;
     }
 
-    /// <summary>Visible top-level window frames in z-order (topmost first), physical pixels.</summary>
-    public static List<Int32Rect> GetWindowRects()
+    /// <summary>Visible top-level windows in z-order (topmost first), physical pixels.</summary>
+    public static List<WindowInfo> GetWindows()
     {
-        var result = new List<Int32Rect>();
+        var result = new List<WindowInfo>();
         uint self = (uint)Environment.ProcessId;
         var cls = new StringBuilder(64);
         Native.EnumWindows((h, _) =>
@@ -117,7 +128,7 @@ internal static class ScreenCapture
             if (Native.DwmGetWindowAttribute(h, Native.DWMWA_EXTENDED_FRAME_BOUNDS, out r, System.Runtime.InteropServices.Marshal.SizeOf<Native.RECT>()) != 0)
                 Native.GetWindowRect(h, out r);
             if (r.Width < 40 || r.Height < 24) return true;
-            result.Add(ToRect(r));
+            result.Add(new WindowInfo(h, ToRect(r), Native.IsZoomed(h), c));
             return true;
         }, IntPtr.Zero);
         return result;
@@ -144,8 +155,8 @@ internal static class Log
         {
             lock (Gate)
             {
-                System.IO.Directory.CreateDirectory(Storage.Root);
-                System.IO.File.AppendAllText(System.IO.Path.Combine(Storage.Root, "shotkit.log"),
+                System.IO.Directory.CreateDirectory(Storage.DefaultRoot);
+                System.IO.File.AppendAllText(System.IO.Path.Combine(Storage.DefaultRoot, "shotkit.log"),
                     $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {message}{Environment.NewLine}");
             }
         }

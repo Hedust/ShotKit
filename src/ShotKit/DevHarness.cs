@@ -21,6 +21,27 @@ internal static class DevHarness
         var rec = new CaptureRecord { Directory = dir, BaseName = "sample", CreatedAt = DateTime.Now, Bitmap = sample, Scale = 1 };
         var app = Application.Current;
 
+        // 0) Window shot: rounded corners + shadow on transparency, shown on a light and a dark backdrop.
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var shot = WindowShot.Decorate(ScreenCapture.Crop(sample, new Int32Rect(0, 0, 900, 560)), 1.0, out _);
+        long shotMs = sw.ElapsedMilliseconds;
+        Storage.WritePng(shot, Path.Combine(dir, "window-shot.png"));
+        foreach (var (name, bg) in new[] { ("light", Color.FromRgb(0xEE, 0xF0, 0xF4)), ("dark", Color.FromRgb(0x1C, 0x1C, 0x1E)) })
+        {
+            var v = new DrawingVisual();
+            using (var dc = v.RenderOpen())
+            {
+                dc.DrawRectangle(new SolidColorBrush(bg), null, new Rect(0, 0, shot.PixelWidth, shot.PixelHeight));
+                dc.DrawImage(shot, new Rect(0, 0, shot.PixelWidth, shot.PixelHeight));
+            }
+            var rtb = new RenderTargetBitmap(shot.PixelWidth, shot.PixelHeight, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(v);
+            Storage.WritePng(rtb, Path.Combine(dir, $"window-shot-{name}.png"));
+        }
+        sw.Restart();
+        WindowShot.Decorate(SampleScreenshot(2560, 1400), 1.5, out _);
+        File.WriteAllText(Path.Combine(dir, "window-shot-timing.txt"), $"900x560 @1x: {shotMs} ms (first call, cold), 2560x1400 @1.5x: {sw.ElapsedMilliseconds} ms");
+
         // Run detection first so the editor shows its findings notice in the render.
         OcrService.FindSecretsAsync(rec).GetAwaiter().GetResult();
 
@@ -67,7 +88,16 @@ internal static class DevHarness
                     overlay.UpdateLayout();
                     Snap((FrameworkElement)overlay.Content, Path.Combine(dir, "overlay.png"));
                     overlay.Close();
-                    app.Shutdown();
+
+                    // 4) Settings
+                    var settings = SettingsWindow.CreateForPreview();
+                    settings.Show();
+                    app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+                    {
+                        Snap((FrameworkElement)settings.Content, Path.Combine(dir, "settings.png"));
+                        settings.Close();
+                        app.Shutdown();
+                    });
                 });
             });
         });
@@ -196,23 +226,90 @@ internal static class DevHarness
         void Check(bool ok, string what) => report.Add((ok ? "OK    " : "FAIL  ") + what);
 
         var svc = new HotkeyService();
-        int captures = 0;
+        int captures = 0, repeats = 0;
         svc.Capture += () => captures++;
+        svc.CaptureRepeat += () => repeats++;
         var status = svc.Register();
         Native.keybd_event((byte)Native.VK_SNAPSHOT, 0x37, 0x1 /* extended */, UIntPtr.Zero);
         Native.keybd_event((byte)Native.VK_SNAPSHOT, 0x37, 0x1 | Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+        // Ctrl+PrtScn = capture previous area.
+        Native.keybd_event((byte)Native.VK_CONTROL, 0x1D, 0, UIntPtr.Zero);
+        Native.keybd_event((byte)Native.VK_SNAPSHOT, 0x37, 0x1, UIntPtr.Zero);
+        Native.keybd_event((byte)Native.VK_SNAPSHOT, 0x37, 0x1 | Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+        Native.keybd_event((byte)Native.VK_CONTROL, 0x1D, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
         var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         t.Tick += (_, _) =>
         {
             t.Stop();
             Check(status.Hook, "hook installs");
-            Check(svc.HookHits == 1, $"hook takes PrtScn once, key-up swallowed too (hits={svc.HookHits})");
-            Check(captures == 1, $"exactly one capture starts (captures={captures})");
+            Check(svc.HookHits == 2, $"hook takes PrtScn and Ctrl+PrtScn once each, key-ups swallowed (hits={svc.HookHits})");
+            Check(captures == 1, $"PrtScn starts exactly one capture (captures={captures})");
+            Check(repeats == 1, $"Ctrl+PrtScn repeats the previous area once (repeats={repeats})");
             svc.Dispose();
             File.WriteAllLines(Path.Combine(dir, "report.txt"), report);
             Application.Current.Shutdown();
         };
         t.Start();
+    }
+
+    /// <summary>
+    /// `ShotKit.exe --uiatest &lt;dir&gt;`: opens a fixture window (a separate ShotKit process with a text box,
+    /// so no real app is touched), reads it through UI Automation and checks the glued KEY=value secrets OCR misses.
+    /// </summary>
+    public static void UiaTest(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        var report = new System.Collections.Generic.List<string>();
+        void Check(bool ok, string what) => report.Add((ok ? "OK    " : "FAIL  ") + what);
+
+        string file = Path.Combine(dir, "uia-sample.txt");
+        File.WriteAllText(file, "DATABASE_URL=postgres://admin:S3cretPass@db:5432/app\nGITHUB_TOKEN=ghp_8fK2xQ9vLmN4pR7sT1uW3yZ6aB0cD5eF2gH8\nLOG_LEVEL=info\n");
+        var child = System.Diagnostics.Process.Start(Environment.ProcessPath!, $"--uia-fixture \"{file}\"");
+        try
+        {
+            WindowInfo? win = null;
+            for (int i = 0; i < 80 && win == null; i++)
+            {
+                System.Threading.Thread.Sleep(100);
+                win = ScreenCapture.GetWindows().Find(w => Native.GetWindowThreadProcessId(w.Handle, out uint pid) != 0 && pid == child.Id);
+            }
+            Check(win != null, "fixture window appears");
+            if (win != null)
+            {
+                System.Threading.Thread.Sleep(300); // let it finish layout
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                // Same path as a capture: snapshot of the whole desktop, then cut to the captured window.
+                var all = System.Threading.Tasks.Task.Run(() => UiaText.Find(ScreenCapture.VirtualScreen, TimeSpan.FromSeconds(3))).Result;
+                var found = UiaText.ToImage(all, win.Bounds, default);
+                report.Add($"INFO  {found.Count} finding(s) in {sw.ElapsedMilliseconds} ms: " + string.Join(", ", found.ConvertAll(f => $"{f.Kind} {f.Box}")));
+                Check(found.Exists(f => f.Kind == "GitHub token" && f.Certain), "glued GITHUB_TOKEN=ghp_… found");
+                Check(found.Exists(f => f.Kind == "Jelszó a kapcsolatban"), "password in connection string found");
+                var inside = new Rect(0, 0, win.Bounds.Width, win.Bounds.Height);
+                inside.Inflate(8, 8);
+                Check(found.Count > 0 && found.TrueForAll(f => inside.Contains(f.Box)), "boxes are in capture coordinates");
+                Check(!found.Exists(f => f.Kind == "Titkos érték" && f.Box.Y > found.Find(g => g.Kind == "GitHub token")?.Box.Bottom), "LOG_LEVEL=info is not flagged");
+            }
+        }
+        finally
+        {
+            try { child.Kill(); } catch { }
+        }
+        File.WriteAllLines(Path.Combine(dir, "report.txt"), report);
+        Application.Current.Shutdown();
+    }
+
+    /// <summary>Fixture for <see cref="UiaTest"/>: a plain window with a read-only text box.</summary>
+    public static void UiaFixture(string file)
+    {
+        var box = new System.Windows.Controls.TextBox
+        {
+            Text = File.ReadAllText(file),
+            IsReadOnly = true,
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 16,
+            Padding = new Thickness(12),
+        };
+        new Window { Title = "ShotKit UIA fixture", Content = box, Width = 900, Height = 260, Left = 120, Top = 120, Topmost = true, ShowActivated = false }.Show();
     }
 
     /// <summary>`ShotKit.exe --ocr &lt;dir&gt; [image.png]`: OCR + secret detection, writes findings and a redacted export.</summary>

@@ -5,17 +5,31 @@ using System.Windows.Media.Imaging;
 
 namespace ShotKit;
 
+/// <summary>A possible secret the user can keep (Chosen = will be covered) or skip before redacting.</summary>
+internal sealed class Suggestion
+{
+    public required Rect Box { get; init; }
+    public required string Kind { get; init; }
+    public bool Chosen { get; set; } = true;
+}
+
 /// <summary>Draws the screenshot plus annotations. Its coordinate space is image pixels.</summary>
 internal sealed class AnnotationSurface : FrameworkElement
 {
     private static readonly Brush CropShade = Frozen(new SolidColorBrush(Color.FromArgb(0xB0, 0x0B, 0x0B, 0x0C)));
     private static readonly Pen SelectionPen = FrozenPen(new Pen(new SolidColorBrush(Color.FromRgb(0x0A, 0x84, 0xFF)), 1.5) { DashStyle = new DashStyle(new double[] { 4, 3 }, 0) });
+    private static readonly Brush SuggestionColor = Frozen(new SolidColorBrush(Color.FromRgb(0xFF, 0x9F, 0x0A)));
+    private static readonly Brush ChosenFill = Frozen(new SolidColorBrush(Color.FromArgb(0xD8, 0x0B, 0x0B, 0x0C)));
+    private static readonly Brush SkippedFill = Frozen(new SolidColorBrush(Color.FromArgb(0x24, 0xFF, 0x9F, 0x0A)));
     private static readonly Pen CropPen = FrozenPen(new Pen(Brushes.White, 1.5));
 
     private BitmapSource? _image;
     private RenderContext? _rc;
 
     public List<Annotation> Items { get; set; } = new();
+
+    /// <summary>Detected possible secrets awaiting review; drawn on screen only, never exported.</summary>
+    public List<Suggestion> Suggestions { get; } = new();
     public Annotation? Preview { get; set; }
     public Annotation? Selected { get; set; }
     public Int32Rect? Crop { get; set; }
@@ -47,6 +61,13 @@ internal sealed class AnnotationSurface : FrameworkElement
 
         foreach (var a in Items) a.Render(dc, _rc);
         Preview?.Render(dc, _rc);
+
+        foreach (var sug in Suggestions)
+        {
+            var pen = new Pen(SuggestionColor, 1.5 / ViewScale) { DashStyle = new DashStyle(new double[] { 4, 3 }, 0) };
+            pen.Freeze();
+            dc.DrawRectangle(sug.Chosen ? ChosenFill : SkippedFill, pen, sug.Box);
+        }
 
         if (Selected != null)
         {
