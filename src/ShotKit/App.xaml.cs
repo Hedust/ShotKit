@@ -42,6 +42,11 @@ public partial class App : Application
             DevHarness.OcrTest(e.Args[1], e.Args.Length >= 3 ? e.Args[2] : null);
             return;
         }
+        if (e.Args.Length >= 2 && e.Args[0] == "--hooktest")
+        {
+            DevHarness.HookTest(e.Args[1]);
+            return;
+        }
         if (e.Args.Length >= 2 && e.Args[0] == "--selftest")
         {
             DevHarness.SelfTest(e.Args[1]);

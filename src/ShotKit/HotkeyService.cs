@@ -1,20 +1,34 @@
 using System;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Interop;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace ShotKit;
 
-internal sealed record HotkeyStatus(bool PrintScreen, bool Fallback, bool WindowsOwnsPrintScreen)
+internal sealed record HotkeyStatus(bool PrintScreen, bool Fallback, bool WindowsOwnsPrintScreen, bool Hook = false)
 {
     public string Describe() =>
         PrintScreen ? "PrtScn" : Fallback ? "Ctrl+Alt+S" : "nincs gyorsbillentyű";
 }
 
-/// <summary>Global hotkeys via a message-only window.</summary>
+/// <summary>
+/// Global hotkeys via a message-only window, plus a low-level keyboard hook that claims PrtScn / Shift+PrtScn
+/// while ShotKit runs, so Windows' "Print screen opens Snipping Tool" shortcut never fires. The hook dies
+/// with the process, so no Windows setting is ever changed.
+/// </summary>
 internal sealed class HotkeyService : IDisposable
 {
     private const int IdPrintScreen = 1, IdFallback = 2, IdDelayed = 3, IdText = 4;
     private readonly HwndSource _source;
+    private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
+    private Native.LowLevelKeyboardProc? _hookProc; // field keeps the delegate alive while native code holds it
+    private uint _hookThreadId;
+    private bool _printScreenHeld;
+
+    /// <summary>PrtScn presses taken by the hook (dev harness checks this).</summary>
+    internal int HookHits;
 
     public event Action? Capture;
     public event Action? CaptureDelayed;
@@ -36,13 +50,15 @@ internal sealed class HotkeyService : IDisposable
     public HotkeyStatus Register()
     {
         bool windowsOwns = IsPrintScreenSnippingEnabled();
+        bool hook = StartHook();
         bool ps = Native.RegisterHotKey(_source.Handle, IdPrintScreen, Native.MOD_NOREPEAT, Native.VK_SNAPSHOT);
         // Always keep a fallback so the app is usable even when PrtScn belongs to Windows or another tool.
         bool fb = Native.RegisterHotKey(_source.Handle, IdFallback, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, 0x53 /* S */);
         Native.RegisterHotKey(_source.Handle, IdDelayed, Native.MOD_SHIFT | Native.MOD_NOREPEAT, Native.VK_SNAPSHOT);
         Native.RegisterHotKey(_source.Handle, IdText, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, 0x54 /* T */);
-        var status = new HotkeyStatus(ps, fb, windowsOwns);
-        Log.Write($"hotkeys: PrtScn={ps} Ctrl+Alt+S={fb} windowsSnipping={windowsOwns}");
+        // RegisterHotKey stays as a backup: the hook gets no input while an elevated (admin) window has focus.
+        var status = new HotkeyStatus(ps || hook, fb, windowsOwns, hook);
+        Log.Write($"hotkeys: hook={hook} PrtScn={ps} Ctrl+Alt+S={fb} windowsSnipping={windowsOwns}");
         return status;
     }
 
@@ -60,6 +76,57 @@ internal sealed class HotkeyService : IDisposable
         }
     }
 
+    /// <summary>Runs the hook on its own thread: Windows silently drops a low-level hook that answers slowly,
+    /// and the UI thread can be busy for a moment during a capture.</summary>
+    private bool StartHook()
+    {
+        bool ok = false;
+        using var ready = new ManualResetEventSlim();
+        var thread = new Thread(() =>
+        {
+            _hookProc = HookProc;
+            IntPtr hook = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _hookProc, Native.GetModuleHandle(null), 0);
+            ok = hook != IntPtr.Zero;
+            _hookThreadId = Native.GetCurrentThreadId();
+            ready.Set();
+            if (!ok) return;
+            while (Native.GetMessage(out _, IntPtr.Zero, 0, 0) > 0) { }
+            Native.UnhookWindowsHookEx(hook);
+        }) { IsBackground = true, Name = "ShotKit keyboard hook" };
+        thread.Start();
+        ready.Wait();
+        if (!ok) Log.Write("keyboard hook failed: " + Marshal.GetLastWin32Error());
+        return ok;
+    }
+
+    private IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0 && Marshal.ReadInt32(lParam) == Native.VK_SNAPSHOT) // KBDLLHOOKSTRUCT.vkCode
+        {
+            int m = wParam.ToInt32();
+            bool down = m == Native.WM_KEYDOWN || m == Native.WM_SYSKEYDOWN;
+            if (down && !_printScreenHeld)
+            {
+                // Alt/Ctrl/Win+PrtScn stay with Windows (Alt+PrtScn copies the active window).
+                if (Pressed(Native.VK_MENU) || Pressed(Native.VK_CONTROL) || Pressed(Native.VK_LWIN) || Pressed(Native.VK_RWIN))
+                    return Native.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+                _printScreenHeld = true;
+                HookHits++;
+                bool shift = Pressed(Native.VK_SHIFT);
+                _dispatcher.BeginInvoke(() => (shift ? CaptureDelayed : Capture)?.Invoke());
+                return (IntPtr)1;
+            }
+            if (_printScreenHeld)
+            {
+                if (!down) _printScreenHeld = false; // swallow auto-repeat and the matching key-up too
+                return (IntPtr)1;
+            }
+        }
+        return Native.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+    }
+
+    private static bool Pressed(int vk) => Native.GetAsyncKeyState(vk) < 0;
+
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (msg == Native.WM_HOTKEY)
@@ -75,6 +142,7 @@ internal sealed class HotkeyService : IDisposable
 
     public void Dispose()
     {
+        if (_hookThreadId != 0) Native.PostThreadMessage(_hookThreadId, Native.WM_QUIT, IntPtr.Zero, IntPtr.Zero);
         Native.UnregisterHotKey(_source.Handle, IdPrintScreen);
         Native.UnregisterHotKey(_source.Handle, IdFallback);
         Native.UnregisterHotKey(_source.Handle, IdDelayed);

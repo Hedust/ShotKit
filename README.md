@@ -39,7 +39,7 @@ dotnet publish src/ShotKit -c Release -r win-x64 --self-contained false `
 
 Indítás után a tálcán ül. A tálca-ikonra kattintva fotóz, jobb gombbal megnyílik a menü (Indítás a Windowszal, mappa, kilépés). Ha az exe-t újra elindítod, az is fotót készít.
 
-**PrtScn foglalt?** Windows 11-en a PrtScn alapból a Kivágóeszközt nyitja meg. Ilyenkor a ShotKit a `Ctrl+Alt+S` billentyűt használja, és értesítésben jelzi, hol kapcsolhatod ki a Windows-beállítást (*Beállítások → Akadálymentesség → Billentyűzet → „Print Screen billentyű a képernyőkivágáshoz”*).
+**PrtScn és a Kivágóeszköz:** Windows 11-en a PrtScn alapból a Kivágóeszközt nyitja meg. Amíg a ShotKit fut, egy billentyűzet-hook elveszi előle a `PrtScn` és a `Shift+PrtScn` billentyűt, így nem kell a Windows-beállításhoz nyúlnod. A ShotKit nem módosít semmilyen beállítást, és ha kilép, a PrtScn újra a Windowsé. Az `Alt+PrtScn` (aktív ablak a vágólapra) és a `Win+PrtScn` továbbra is a Windowsé marad. Egy kivétel van: amikor egy rendszergazdaként futó ablak van fókuszban, a hook nem kapja meg a billentyűt. Ha a hook nem indul el, a ShotKit a `Ctrl+Alt+S` billentyűre vált, és értesítésben jelzi, hol kapcsolhatod ki a Windows-beállítást (*Beállítások → Akadálymentesség → Billentyűzet → „Print Screen billentyű a képernyőkivágáshoz”*).
 
 ## Fejlesztés
 
@@ -51,6 +51,7 @@ dotnet test tests/ShotKit.Tests          # titokfelismerő szabályok
 ShotKit.exe --selftest <mappa>   # valódi fotózási folyamat egér/billentyűzet nélkül, időméréssel → report.txt
 ShotKit.exe --render-ui <mappa>  # szerkesztő, bélyegkép és overlay PNG-be renderelve, mintaképpel
 ShotKit.exe --ocr <mappa> [kép]  # OCR + titokfelismerés egy képen
+ShotKit.exe --hooktest <mappa>   # a PrtScn billentyűzet-hook ellenőrzése szintetikus gombnyomással
 ```
 
 Felépítés (`src/ShotKit`):

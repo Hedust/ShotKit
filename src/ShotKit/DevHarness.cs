@@ -184,6 +184,37 @@ internal static class DevHarness
         }
     }
 
+    /// <summary>
+    /// `ShotKit.exe --hooktest &lt;dir&gt;`: presses a synthetic PrtScn and checks that the keyboard hook takes it
+    /// and starts exactly one capture. (Injected PrtScn never reaches RegisterHotKey dispatch, so whether the
+    /// Snipping shortcut stays silent can only be checked with a real key press.)
+    /// </summary>
+    public static void HookTest(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        var report = new System.Collections.Generic.List<string>();
+        void Check(bool ok, string what) => report.Add((ok ? "OK    " : "FAIL  ") + what);
+
+        var svc = new HotkeyService();
+        int captures = 0;
+        svc.Capture += () => captures++;
+        var status = svc.Register();
+        Native.keybd_event((byte)Native.VK_SNAPSHOT, 0x37, 0x1 /* extended */, UIntPtr.Zero);
+        Native.keybd_event((byte)Native.VK_SNAPSHOT, 0x37, 0x1 | Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            Check(status.Hook, "hook installs");
+            Check(svc.HookHits == 1, $"hook takes PrtScn once, key-up swallowed too (hits={svc.HookHits})");
+            Check(captures == 1, $"exactly one capture starts (captures={captures})");
+            svc.Dispose();
+            File.WriteAllLines(Path.Combine(dir, "report.txt"), report);
+            Application.Current.Shutdown();
+        };
+        t.Start();
+    }
+
     /// <summary>`ShotKit.exe --ocr &lt;dir&gt; [image.png]`: OCR + secret detection, writes findings and a redacted export.</summary>
     public static void OcrTest(string dir, string? imagePath)
     {
