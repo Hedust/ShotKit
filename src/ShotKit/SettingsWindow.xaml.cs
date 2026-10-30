@@ -44,10 +44,37 @@ public partial class SettingsWindow : Window
 
     internal static SettingsWindow CreateForPreview() => new();
 
+    private const double ScreenMargin = 16;
+
+    private void FitTo(MonitorInfo m, bool place)
+    {
+        double s = m.Scale;
+        MaxHeight = m.WorkArea.Height / s - 2 * ScreenMargin;
+        MaxWidth = m.WorkArea.Width / s - 2 * ScreenMargin;
+        Width = Math.Min(560, MaxWidth);
+        if (!place) return;
+        // Provisional spot until the real height is known; never above the work area.
+        Left = m.WorkArea.X / s + (m.WorkArea.Width / s - Width) / 2;
+        Top = m.WorkArea.Y / s + ScreenMargin;
+    }
+
+    private void CenterOn(MonitorInfo m)
+    {
+        double s = m.Scale, waY = m.WorkArea.Y / s, waH = m.WorkArea.Height / s;
+        Top = Math.Max(waY + ScreenMargin, waY + (waH - ActualHeight) / 2);
+    }
+
     private SettingsWindow()
     {
         InitializeComponent();
         SourceInitialized += (_, _) => Native.UseDarkTitleBar(new WindowInteropHelper(this).Handle);
+
+        // Fit the monitor it opens on (the tray click's): on short screens the content scrolls
+        // instead of pushing the title bar off-screen. Re-fit when dragged to a monitor with another DPI.
+        var monitor = ScreenCapture.MonitorAtCursor(ScreenCapture.GetMonitors());
+        FitTo(monitor, place: true);
+        Loaded += (_, _) => CenterOn(monitor);
+        DpiChanged += (_, _) => FitTo(ScreenCapture.MonitorAtCursor(ScreenCapture.GetMonitors()), place: false);
         var s = Settings.Current;
 
         ShowFolder();

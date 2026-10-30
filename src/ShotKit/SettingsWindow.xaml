@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="ShotKit beállítások" Background="{StaticResource WindowBg}" Foreground="{StaticResource Text}"
         FontFamily="{StaticResource UiFont}" FontSize="13" UseLayoutRounding="True"
-        Width="560" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterScreen">
+        Width="560" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="Manual">
     <Window.Resources>
         <Style x:Key="Section" TargetType="TextBlock">
             <Setter Property="FontSize" Value="11.5"/>
@@ -32,9 +32,31 @@
             <Setter Property="Height" Value="1"/>
             <Setter Property="Background" Value="{StaticResource Hairline}"/>
         </Style>
+        <!-- Slim dark scrollbar: only shows when the screen is too short for the whole window. -->
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="10"/>
+            <Setter Property="MinWidth" Value="10"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True" Margin="2,6">
+                            <Track.Thumb>
+                                <Thumb>
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border CornerRadius="3" Background="{StaticResource TextMuted}" Opacity="0.55"/>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
-    <StackPanel Margin="0" Background="{StaticResource WindowBg}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="{StaticResource WindowBg}">
     <StackPanel Margin="24,20,24,4">
         <!-- Saving -->
         <TextBlock Style="{StaticResource Section}" Text="MENTÉS"/>
@@ -131,5 +153,5 @@
             </StackPanel>
         </Border>
     </StackPanel>
-    </StackPanel>
+    </ScrollViewer>
 </Window>

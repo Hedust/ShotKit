@@ -95,6 +95,11 @@ internal static class DevHarness
                     app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
                     {
                         Snap((FrameworkElement)settings.Content, Path.Combine(dir, "settings.png"));
+                        // A short screen (e.g. 1366×768 at 125 %): the content must scroll, the window must stay on screen.
+                        settings.MaxHeight = 520;
+                        settings.UpdateLayout();
+                        Snap((FrameworkElement)settings.Content, Path.Combine(dir, "settings-short.png"));
+                        Log.Write($"render-ui: settings window {settings.ActualWidth:0}×{settings.ActualHeight:0} at top {settings.Top:0}");
                         settings.Close();
                         app.Shutdown();
                     });
