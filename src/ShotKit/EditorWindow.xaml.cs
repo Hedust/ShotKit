@@ -1,0 +1,792 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+
+namespace ShotKit;
+
+public partial class EditorWindow : Window
+{
+    private static readonly Dictionary<string, EditorWindow> OpenEditors = new();
+
+    private static readonly (string Name, Color Color)[] Palette =
+    {
+        ("Piros", Color.FromRgb(0xFF, 0x3B, 0x30)),
+        ("Narancs", Color.FromRgb(0xFF, 0x95, 0x00)),
+        ("Sárga", Color.FromRgb(0xFF, 0xCC, 0x00)),
+        ("Zöld", Color.FromRgb(0x34, 0xC7, 0x59)),
+        ("Kék", Color.FromRgb(0x0A, 0x84, 0xFF)),
+        ("Lila", Color.FromRgb(0xBF, 0x5A, 0xF2)),
+        ("Fehér", Color.FromRgb(0xFF, 0xFF, 0xFF)),
+        ("Fekete", Color.FromRgb(0x1C, 0x1C, 0x1E)),
+    };
+    private static readonly double[] Sizes = { 3, 5, 8 };
+
+    private sealed record Snapshot(List<Annotation> Items, Int32Rect? Crop);
+
+    private readonly CaptureRecord _record;
+    private readonly BitmapSource _image;
+    private readonly List<Annotation> _items = new();
+    private readonly Stack<Snapshot> _undo = new(), _redo = new();
+    private readonly List<RadioButton> _swatches = new();
+    private readonly double _uiScale;
+    private Int32Rect? _crop;
+
+    private Tool _tool = Tool.Arrow, _toolBeforeCrop = Tool.Arrow;
+    private Color _color = Palette[0].Color;
+    private int _sizeIndex = 1;
+    private bool _dirty;
+
+    // Pointer interaction state
+    private Point _down, _last;
+    private Annotation? _drawing;
+    private bool _moving, _cropping;
+    private TextBox? _textBox;
+    private Point _textOrigin;
+
+    internal static void Open(CaptureRecord record)
+    {
+        if (OpenEditors.TryGetValue(record.BaseName, out var existing))
+        {
+            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+            existing.Activate();
+            return;
+        }
+        var w = new EditorWindow(record);
+        OpenEditors[record.BaseName] = w;
+        w.Closed += (_, _) => OpenEditors.Remove(record.BaseName);
+        w.Show();
+        w.Activate();
+    }
+
+    internal EditorWindow(CaptureRecord record)
+    {
+        InitializeComponent();
+        _record = record;
+        _image = record.LoadBitmap();
+        _uiScale = Math.Max(1, record.Scale);
+        Surface.Image = _image;
+        Icon = AppIcon.ImageSource;
+        Title = $"ShotKit — {_image.PixelWidth} × {_image.PixelHeight}";
+        SizeInfo.Text = $"{_image.PixelWidth} × {_image.PixelHeight} px";
+
+        BuildSwatches();
+        WireToolbar();
+        SelectTool(Tool.Arrow);
+        SelectSize(1);
+        SelectColor(0);
+        UpdateUndoButtons();
+
+        Surface.MouseLeftButtonDown += OnDown;
+        Surface.MouseMove += OnMove;
+        Surface.MouseLeftButtonUp += OnUp;
+        PreviewKeyDown += OnKey;
+        Stage.SizeChanged += (_, _) => UpdateViewScale();
+        Fit.LayoutUpdated += (_, _) => UpdateViewScale();
+        SourceInitialized += (_, _) =>
+        {
+            Native.UseDarkTitleBar(new WindowInteropHelper(this).Handle);
+            FitToScreen();
+        };
+
+        CopyBtn.Click += (_, _) => Copy();
+        SaveAsBtn.Click += (_, _) => SaveAs();
+        FolderBtn.Click += (_, _) => RevealInFolder();
+        PinBtn.Click += (_, _) => PinWindow.Open(Export());
+        AutoRedactBtn.Click += (_, _) => AutoRedact();
+        CopyTextBtn.Click += (_, _) => CopyText();
+        BeautyBtn.Click += (_, _) => CycleBeauty();
+        FindingsRedactBtn.Click += (_, _) => AutoRedact();
+        FindingsDismissBtn.Click += (_, _) => FindingsBar.Visibility = Visibility.Collapsed;
+        Loaded += async (_, _) =>
+        {
+            // Reuse the thumbnail's background detection; tell the user if it found something.
+            var findings = await OcrService.FindSecretsAsync(_record);
+            if (findings.Count > 0 && !_redactedOnce)
+            {
+                FindingsText.Text = $"⚠  {findings.Count} lehetséges titkot vagy személyes adatot találtam a képen.";
+                FindingsBar.Visibility = Visibility.Visible;
+            }
+        };
+        UndoBtn.Click += (_, _) => Undo();
+        RedoBtn.Click += (_, _) => Redo();
+    }
+
+    // ---------- setup ----------
+
+    private void FitToScreen()
+    {
+        var monitors = ScreenCapture.GetMonitors();
+        var m = ScreenCapture.MonitorAtCursor(monitors);
+        double s = m.Scale;
+        double waX = m.WorkArea.X / s, waY = m.WorkArea.Y / s, waW = m.WorkArea.Width / s, waH = m.WorkArea.Height / s;
+
+        // Show the capture 1:1 (physical pixels) when it fits; chrome is ~56 + 52 DIP plus stage margins.
+        double imgW = _image.PixelWidth / s, imgH = _image.PixelHeight / s;
+        double w = Math.Clamp(imgW + 64 + 16, Math.Max(MinWidth, 860), waW * 0.92);
+        double h = Math.Clamp(imgH + 64 + 52 + 50 + 39, Math.Max(MinHeight, 540), waH * 0.92);
+        Width = w;
+        Height = h;
+        Left = waX + (waW - w) / 2;
+        Top = waY + (waH - h) / 2;
+        BeautyFrame.LayoutTransform = new ScaleTransform(1 / s, 1 / s);
+    }
+
+    private void BuildSwatches()
+    {
+        for (int i = 0; i < Palette.Length; i++)
+        {
+            int index = i;
+            var rb = new RadioButton
+            {
+                Style = (Style)FindResource("Swatch"),
+                GroupName = "color",
+                Background = new SolidColorBrush(Palette[i].Color),
+                ToolTip = $"{Palette[i].Name}  ({i + 1})",
+            };
+            rb.Checked += (_, _) => ApplyColor(index);
+            _swatches.Add(rb);
+            SwatchPanel.Children.Add(rb);
+        }
+    }
+
+    private void WireToolbar()
+    {
+        void Bind(RadioButton rb, Tool t) => rb.Checked += (_, _) => SetTool(t);
+        Bind(ToolSelect, Tool.Select);
+        Bind(ToolArrow, Tool.Arrow);
+        Bind(ToolRect, Tool.Rect);
+        Bind(ToolHighlight, Tool.Highlight);
+        Bind(ToolStep, Tool.Step);
+        Bind(ToolText, Tool.Text);
+        Bind(ToolRedact, Tool.Redact);
+        Bind(ToolPixelate, Tool.Pixelate);
+        Bind(ToolCrop, Tool.Crop);
+        SizeS.Checked += (_, _) => ApplySize(0);
+        SizeM.Checked += (_, _) => ApplySize(1);
+        SizeL.Checked += (_, _) => ApplySize(2);
+    }
+
+    private RadioButton ToolButtonFor(Tool t) => t switch
+    {
+        Tool.Select => ToolSelect,
+        Tool.Arrow => ToolArrow,
+        Tool.Rect => ToolRect,
+        Tool.Highlight => ToolHighlight,
+        Tool.Step => ToolStep,
+        Tool.Text => ToolText,
+        Tool.Redact => ToolRedact,
+        Tool.Pixelate => ToolPixelate,
+        _ => ToolCrop,
+    };
+
+    private void SelectTool(Tool t) => ToolButtonFor(t).IsChecked = true;
+    private void SelectColor(int i) => _swatches[i].IsChecked = true;
+    private void SelectSize(int i) => (i switch { 0 => SizeS, 1 => SizeM, _ => SizeL }).IsChecked = true;
+
+    private void SetTool(Tool t)
+    {
+        CommitText();
+        if (t == Tool.Crop && _tool != Tool.Crop) _toolBeforeCrop = _tool;
+        _tool = t;
+        if (t != Tool.Select) Surface.Selected = null;
+        Surface.Cursor = t == Tool.Select ? Cursors.Arrow : t == Tool.Text ? Cursors.IBeam : Cursors.Cross;
+        Surface.InvalidateVisual();
+    }
+
+    private void ApplyColor(int i)
+    {
+        _color = Palette[i].Color;
+        if (Surface.Selected is { } sel and not RedactAnnotation and not PixelateAnnotation)
+        {
+            PushUndo();
+            sel.Color = _color;
+            Changed();
+        }
+        if (_textBox != null)
+        {
+            _textBox.Background = new SolidColorBrush(_color);
+            _textBox.Foreground = _textBox.CaretBrush = new SolidColorBrush(TextAnnotation.TextColorOn(_color));
+        }
+    }
+
+    private void ApplySize(int i)
+    {
+        _sizeIndex = i;
+        if (Surface.Selected is { } sel)
+        {
+            PushUndo();
+            sel.Size = CurrentSize;
+            Changed();
+        }
+    }
+
+    private double CurrentSize => Sizes[_sizeIndex] * _uiScale;
+
+    private void UpdateViewScale()
+    {
+        if (!Surface.IsLoaded || _image.PixelWidth == 0) return;
+        try
+        {
+            var t = Surface.TransformToAncestor(this);
+            var a = t.Transform(new Point(0, 0));
+            var b = t.Transform(new Point(100, 0));
+            double dipPerPx = (b.X - a.X) / 100.0;
+            if (dipPerPx > 0 && Math.Abs(dipPerPx - Surface.ViewScale) > 0.001)
+            {
+                Surface.ViewScale = dipPerPx;
+                Surface.InvalidateVisual();
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // Not connected yet.
+        }
+    }
+
+    // ---------- pointer ----------
+
+    private Point Clamp(Point p) => new(Math.Clamp(p.X, 0, _image.PixelWidth), Math.Clamp(p.Y, 0, _image.PixelHeight));
+
+    private void OnDown(object sender, MouseButtonEventArgs e)
+    {
+        var p = Clamp(e.GetPosition(Surface));
+        if (_textBox != null)
+        {
+            CommitText();
+            if (_tool == Tool.Text) { e.Handled = true; return; }
+        }
+        _down = _last = p;
+
+        if (e.ClickCount == 2 && HitTest(p) is TextAnnotation ta)
+        {
+            EditExistingText(ta);
+            e.Handled = true;
+            return;
+        }
+
+        switch (_tool)
+        {
+            case Tool.Select:
+                Surface.Selected = HitTest(p);
+                if (Surface.Selected != null)
+                {
+                    PushUndo();
+                    _moving = true;
+                    Surface.CaptureMouse();
+                }
+                Surface.InvalidateVisual();
+                break;
+
+            case Tool.Step:
+                PushUndo();
+                _items.Add(new StepAnnotation { Center = p, Number = NextStepNumber(), Color = _color, Size = CurrentSize });
+                Changed();
+                break;
+
+            case Tool.Text:
+                StartText(p, "");
+                break;
+
+            case Tool.Crop:
+                _cropping = true;
+                Surface.CropPreview = new Rect(p, p);
+                Surface.CaptureMouse();
+                break;
+
+            default:
+                _drawing = Create(_tool, p);
+                Surface.Preview = _drawing;
+                Surface.CaptureMouse();
+                break;
+        }
+        e.Handled = true;
+    }
+
+    private void OnMove(object sender, MouseEventArgs e)
+    {
+        if (!Surface.IsMouseCaptured) return;
+        var p = Clamp(e.GetPosition(Surface));
+        bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+
+        if (_moving && Surface.Selected != null)
+        {
+            Surface.Selected.Move(p - _last);
+            _last = p;
+            _dirty = true;
+        }
+        else if (_cropping)
+        {
+            Surface.CropPreview = new Rect(_down, shift ? Square(_down, p) : p);
+        }
+        else if (_drawing != null)
+        {
+            Update(_drawing, _down, p, shift);
+        }
+        Surface.InvalidateVisual();
+    }
+
+    private void OnUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!Surface.IsMouseCaptured) return;
+        Surface.ReleaseMouseCapture();
+
+        if (_moving)
+        {
+            _moving = false;
+            if (_last == _down) _undo.Pop(); // a click, not a move
+            UpdateUndoButtons();
+        }
+        else if (_cropping)
+        {
+            _cropping = false;
+            var r = Surface.CropPreview ?? Rect.Empty;
+            Surface.CropPreview = null;
+            if (r.Width >= 4 && r.Height >= 4)
+            {
+                PushUndo();
+                _crop = new Int32Rect((int)Math.Round(r.X), (int)Math.Round(r.Y), (int)Math.Round(r.Width), (int)Math.Round(r.Height));
+                Surface.Crop = _crop;
+                Changed();
+                SizeInfo.Text = $"{_crop.Value.Width} × {_crop.Value.Height} px  (vágva)";
+            }
+            SelectTool(_toolBeforeCrop);
+        }
+        else if (_drawing != null)
+        {
+            if (IsMeaningful(_drawing))
+            {
+                PushUndo();
+                _items.Add(_drawing);
+                Changed();
+            }
+            _drawing = null;
+            Surface.Preview = null;
+        }
+        Surface.InvalidateVisual();
+    }
+
+    private Annotation? HitTest(Point p)
+    {
+        for (int i = _items.Count - 1; i >= 0; i--)
+            if (_items[i].HitTest(p)) return _items[i];
+        return null;
+    }
+
+    private Annotation Create(Tool t, Point p) => t switch
+    {
+        Tool.Arrow => new ArrowAnnotation { Start = p, End = p, Color = _color, Size = CurrentSize },
+        Tool.Rect => new RectAnnotation { R = new Rect(p, p), Color = _color, Size = CurrentSize },
+        Tool.Highlight => new HighlightAnnotation { R = new Rect(p, p), Color = _color, Size = CurrentSize },
+        Tool.Redact => new RedactAnnotation { R = new Rect(p, p), Color = _color, Size = CurrentSize },
+        _ => new PixelateAnnotation { R = new Rect(p, p), Color = _color, Size = CurrentSize },
+    };
+
+    private static void Update(Annotation a, Point start, Point p, bool shift)
+    {
+        switch (a)
+        {
+            case ArrowAnnotation arrow:
+                arrow.End = shift ? SnapAngle(start, p) : p;
+                break;
+            case RectAnnotation r:
+                r.R = new Rect(start, shift ? Square(start, p) : p);
+                break;
+            case HighlightAnnotation h:
+                h.R = new Rect(start, p);
+                break;
+            case RedactAnnotation rd:
+                rd.R = new Rect(start, p);
+                break;
+            case PixelateAnnotation px:
+                px.R = new Rect(start, p);
+                break;
+        }
+    }
+
+    private static bool IsMeaningful(Annotation a) => a switch
+    {
+        ArrowAnnotation arrow => (arrow.End - arrow.Start).Length >= 6,
+        _ => a.Bounds.Width >= 3 && a.Bounds.Height >= 3,
+    };
+
+    private static Point Square(Point a, Point b)
+    {
+        double d = Math.Max(Math.Abs(b.X - a.X), Math.Abs(b.Y - a.Y));
+        return new Point(a.X + Math.Sign(b.X - a.X) * d, a.Y + Math.Sign(b.Y - a.Y) * d);
+    }
+
+    private static Point SnapAngle(Point a, Point b)
+    {
+        var v = b - a;
+        double angle = Math.Round(Math.Atan2(v.Y, v.X) / (Math.PI / 4)) * (Math.PI / 4);
+        return a + new Vector(Math.Cos(angle), Math.Sin(angle)) * v.Length;
+    }
+
+    private int NextStepNumber() => _items.OfType<StepAnnotation>().Select(s => s.Number).DefaultIfEmpty(0).Max() + 1;
+
+    // ---------- text ----------
+
+    private void StartText(Point p, string initial)
+    {
+        // The editing box looks exactly like the finished label (WYSIWYG).
+        double fontSize = TextAnnotation.FontSizeFor(CurrentSize);
+        var pad = TextAnnotation.PaddingFor(fontSize);
+        var fg = new SolidColorBrush(TextAnnotation.TextColorOn(_color));
+        _textOrigin = p;
+        _textBox = new TextBox
+        {
+            Style = (Style)FindResource("PillTextBox"),
+            Text = initial,
+            FontSize = fontSize,
+            FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"),
+            FontWeight = FontWeights.SemiBold,
+            Foreground = fg,
+            CaretBrush = fg,
+            Background = new SolidColorBrush(_color),
+            Tag = new CornerRadius(TextAnnotation.RadiusFor(fontSize)),
+            // TextBox adds ~2px of its own inset on each side.
+            Padding = new Thickness(Math.Max(0, pad.Left - 2), pad.Top, Math.Max(0, pad.Right - 2), pad.Bottom),
+            AcceptsReturn = true,
+            MinWidth = fontSize * 1.2 + pad.Left + pad.Right,
+            SelectionBrush = new SolidColorBrush(Color.FromRgb(0x0A, 0x84, 0xFF)),
+        };
+        Canvas.SetLeft(_textBox, p.X);
+        Canvas.SetTop(_textBox, p.Y);
+        _textBox.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0) { CommitText(); e.Handled = true; }
+            else if (e.Key == Key.Escape) { CancelText(); e.Handled = true; }
+        };
+        _textBox.LostKeyboardFocus += (_, _) => CommitText();
+        TextLayer.Children.Add(_textBox);
+        _textBox.Focus();
+        _textBox.CaretIndex = initial.Length;
+    }
+
+    private void EditExistingText(TextAnnotation ta)
+    {
+        PushUndo();
+        _items.Remove(ta);
+        _color = ta.Color;
+        Surface.Selected = null;
+        Surface.InvalidateVisual();
+        StartText(ta.Origin, ta.Text);
+    }
+
+    private void CommitText()
+    {
+        if (_textBox == null) return;
+        var box = _textBox;
+        _textBox = null;
+        string text = box.Text.TrimEnd();
+        TextLayer.Children.Remove(box);
+        if (text.Length > 0)
+        {
+            PushUndo();
+            _items.Add(new TextAnnotation { Origin = _textOrigin, Text = text, Color = _color, Size = CurrentSize });
+            Changed();
+        }
+        Keyboard.Focus(this);
+    }
+
+    private void CancelText()
+    {
+        if (_textBox == null) return;
+        TextLayer.Children.Remove(_textBox);
+        _textBox = null;
+        Keyboard.Focus(this);
+    }
+
+    // ---------- keyboard ----------
+
+    private void OnKey(object sender, KeyEventArgs e)
+    {
+        if (_textBox != null && _textBox.IsKeyboardFocused) return;
+        bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+        bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+
+        if (ctrl)
+        {
+            switch (key)
+            {
+                case Key.Z when shift: Redo(); break;
+                case Key.Z: Undo(); break;
+                case Key.Y: Redo(); break;
+                case Key.C: Copy(); break;
+                case Key.S when shift: SaveAs(); break;
+                case Key.S: Save(); break;
+                default: return;
+            }
+            e.Handled = true;
+            return;
+        }
+
+        switch (key)
+        {
+            case Key.V: SelectTool(Tool.Select); break;
+            case Key.A: SelectTool(Tool.Arrow); break;
+            case Key.R: SelectTool(Tool.Rect); break;
+            case Key.H: SelectTool(Tool.Highlight); break;
+            case Key.N: SelectTool(Tool.Step); break;
+            case Key.T: SelectTool(Tool.Text); break;
+            case Key.B: SelectTool(Tool.Redact); break;
+            case Key.U: SelectTool(Tool.Pixelate); break;
+            case Key.C: SelectTool(Tool.Crop); break;
+            case Key.P: PinWindow.Open(Export()); break;
+            case Key.K: AutoRedact(); break;
+            case Key.G: CycleBeauty(); break;
+            case >= Key.D1 and <= Key.D8: SelectColor(key - Key.D1); break;
+            case >= Key.NumPad1 and <= Key.NumPad8: SelectColor(key - Key.NumPad1); break;
+            case Key.OemOpenBrackets: SelectSize(Math.Max(0, _sizeIndex - 1)); break;
+            case Key.OemCloseBrackets: SelectSize(Math.Min(2, _sizeIndex + 1)); break;
+            case Key.Delete or Key.Back:
+                if (Surface.Selected is { } sel)
+                {
+                    PushUndo();
+                    _items.Remove(sel);
+                    Surface.Selected = null;
+                    Changed();
+                }
+                break;
+            case Key.Escape:
+                if (Surface.Selected != null) { Surface.Selected = null; Surface.InvalidateVisual(); }
+                else Close();
+                break;
+            default: return;
+        }
+        e.Handled = true;
+    }
+
+    // ---------- undo ----------
+
+    private void PushUndo()
+    {
+        _undo.Push(new Snapshot(_items.Select(a => a.Clone()).ToList(), _crop));
+        _redo.Clear();
+        UpdateUndoButtons();
+    }
+
+    private void Undo()
+    {
+        CommitText();
+        if (_undo.Count == 0) return;
+        _redo.Push(new Snapshot(_items.Select(a => a.Clone()).ToList(), _crop));
+        Restore(_undo.Pop());
+    }
+
+    private void Redo()
+    {
+        if (_redo.Count == 0) return;
+        _undo.Push(new Snapshot(_items.Select(a => a.Clone()).ToList(), _crop));
+        Restore(_redo.Pop());
+    }
+
+    private void Restore(Snapshot s)
+    {
+        _items.Clear();
+        _items.AddRange(s.Items);
+        _crop = s.Crop;
+        Surface.Crop = _crop;
+        Surface.Selected = null;
+        SizeInfo.Text = _crop is { } c ? $"{c.Width} × {c.Height} px  (vágva)" : $"{_image.PixelWidth} × {_image.PixelHeight} px";
+        Changed();
+    }
+
+    private void UpdateUndoButtons()
+    {
+        UndoBtn.IsEnabled = _undo.Count > 0;
+        RedoBtn.IsEnabled = _redo.Count > 0;
+    }
+
+    private void Changed()
+    {
+        _dirty = true;
+        Surface.Items = _items;
+        Surface.InvalidateVisual();
+        UpdateUndoButtons();
+    }
+
+    // ---------- beauty background ----------
+
+    private int _beauty = -1;
+
+    /// <summary>Off → each preset → off. Preview is a live gradient frame; export renders the same look.</summary>
+    private void CycleBeauty()
+    {
+        _beauty = _beauty + 1 >= Beauty.Presets.Length ? -1 : _beauty + 1;
+        _dirty = true;
+        if (_beauty < 0)
+        {
+            BeautyFrame.Background = null;
+            BeautyFrame.Padding = new Thickness(0);
+            Surface.Clip = null;
+            ShadowCard.Clip = null;
+            ShowToast("Háttér kikapcsolva");
+            return;
+        }
+        int w = _image.PixelWidth, h = _image.PixelHeight;
+        double r = Beauty.Radius(w, h);
+        BeautyFrame.Background = Beauty.Background(Beauty.Presets[_beauty]);
+        BeautyFrame.Padding = new Thickness(Beauty.Padding(w, h));
+        Surface.Clip = new RectangleGeometry(new Rect(0, 0, w, h), r, r);
+        ShowToast($"Háttér: {Beauty.Presets[_beauty].Name}");
+    }
+
+    // ---------- OCR features ----------
+
+    private bool _redactedOnce;
+
+    /// <summary>Covers every detected possible secret with a solid box (one undo step).</summary>
+    private async void AutoRedact()
+    {
+        CommitText();
+        AutoRedactBtn.IsEnabled = false;
+        try
+        {
+            var findings = await OcrService.FindSecretsAsync(_record);
+            FindingsBar.Visibility = Visibility.Collapsed;
+            var bounds = new Rect(0, 0, _image.PixelWidth, _image.PixelHeight);
+            var fresh = findings
+                .Select(f => Rect.Intersect(f.Box, bounds))
+                .Where(r => !r.IsEmpty && !_items.OfType<RedactAnnotation>().Any(a => a.R.Contains(r)))
+                .ToList();
+            if (fresh.Count == 0)
+            {
+                ShowToast(findings.Count == 0 ? "Nem találtam titkot — azért nézd át szemmel" : "Már minden ki van takarva");
+                return;
+            }
+            PushUndo();
+            foreach (var r in fresh) _items.Add(new RedactAnnotation { R = r, Size = CurrentSize });
+            _redactedOnce = true;
+            Changed();
+            ShowToast($"{fresh.Count} terület kitakarva · Ctrl+Z visszavonja");
+        }
+        finally
+        {
+            AutoRedactBtn.IsEnabled = true;
+        }
+    }
+
+    private async void CopyText()
+    {
+        CopyTextBtn.IsEnabled = false;
+        try
+        {
+            string? text = await OcrService.ReadTextAsync(_crop is { } c ? ScreenCapture.Crop(_image, c) : _image);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                ShowToast(text == null ? "A szövegfelismerés nem érhető el" : "Nem találtam szöveget");
+                return;
+            }
+            Clipboard.SetText(text);
+            ShowToast($"Szöveg másolva · {text.Length} karakter");
+        }
+        catch (Exception ex)
+        {
+            Log.Write("copy text failed: " + ex.Message);
+        }
+        finally
+        {
+            CopyTextBtn.IsEnabled = true;
+        }
+    }
+
+    // ---------- output ----------
+
+    private BitmapSource Export()
+    {
+        CommitText();
+        var flat = AnnotationSurface.Export(_image, _items, _crop);
+        return _beauty >= 0 ? Beauty.Apply(flat, Beauty.Presets[_beauty]) : flat;
+    }
+
+    private void Copy()
+    {
+        var bmp = Export();
+        if (ClipboardService.CopyImage(bmp))
+            ShowToast("Másolva a vágólapra");
+        PersistEdited(bmp);
+    }
+
+    private void Save()
+    {
+        var bmp = Export();
+        PersistEdited(bmp);
+        ShowToast("Mentve a Shots mappába");
+    }
+
+    private void SaveAs()
+    {
+        var bmp = Export();
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            FileName = _record.FriendlyName,
+            Filter = "PNG kép|*.png",
+            DefaultExt = ".png",
+            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        Storage.WritePng(bmp, dlg.FileName);
+        PersistEdited(bmp);
+        ShowToast("Mentve");
+    }
+
+    private void PersistEdited(BitmapSource bmp)
+    {
+        _record.Edited = bmp;
+        _dirty = false;
+        string path = _record.EditedPath;
+        Task.Run(() =>
+        {
+            try { Storage.WritePng(bmp, path); }
+            catch (Exception ex) { Log.Write("edited save failed: " + ex.Message); }
+        });
+    }
+
+    private void RevealInFolder()
+    {
+        string target = System.IO.File.Exists(_record.EditedPath) ? _record.EditedPath : _record.RawPath;
+        Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{target}\"") { UseShellExecute = true });
+    }
+
+    private void ShowToast(string text)
+    {
+        ToastText.Text = text;
+        var a = new DoubleAnimationUsingKeyFrames();
+        a.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(140))));
+        a.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(1600))));
+        a.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(1900))));
+        Toast.BeginAnimation(OpacityProperty, a);
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        // Never lose work: unsaved annotations are kept next to the raw capture.
+        CommitText();
+        if (_dirty && (_items.Count > 0 || _crop != null || _beauty >= 0))
+            PersistEdited(Export());
+        base.OnClosing(e);
+    }
+
+    // ---------- dev harness ----------
+
+    internal IReadOnlyList<Annotation> ItemsForPreview => _items;
+
+    internal void AddForPreview(Annotation a)
+    {
+        _items.Add(a);
+        Changed();
+    }
+}

@@ -1,0 +1,69 @@
+<Window x:Class="ShotKit.ThumbnailWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="ShotKit" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ShowInTaskbar="False" Topmost="True" ShowActivated="False" ResizeMode="NoResize"
+        SizeToContent="WidthAndHeight" FontFamily="{StaticResource UiFont}" UseLayoutRounding="True">
+    <Grid x:Name="Root" Margin="18" Cursor="Hand">
+        <Grid.RenderTransform>
+            <TranslateTransform x:Name="Slide"/>
+        </Grid.RenderTransform>
+
+        <!-- Card with soft shadow (the effect sits on its own layer so the image stays crisp) -->
+        <Border CornerRadius="12" Background="#2C2C2E">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="24" ShadowDepth="4" Direction="270" Opacity="0.5" Color="Black"/>
+            </Border.Effect>
+        </Border>
+        <Border x:Name="ImageHost" CornerRadius="12">
+            <Border.Background>
+                <ImageBrush x:Name="Img" Stretch="UniformToFill" AlignmentY="Top"/>
+            </Border.Background>
+        </Border>
+        <Border CornerRadius="12" BorderBrush="#40FFFFFF" BorderThickness="1" IsHitTestVisible="False"/>
+
+        <!-- Hover actions -->
+        <Grid x:Name="HoverLayer" Opacity="0">
+            <Border CornerRadius="12" Background="#99000000"/>
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                <Button x:Name="CopyBtn" Style="{StaticResource PillButton}" Content="Másolás"/>
+                <Button x:Name="SaveBtn" Style="{StaticResource PillButton}" Content="Mentés…" Margin="0,8,0,0"/>
+                <Button x:Name="RedactCopyBtn" Style="{StaticResource PillButton}" Content="Kitakarás + másolás" Margin="0,8,0,0"
+                        Background="#FFFF9F0A" Visibility="Collapsed"
+                        ToolTip="A felismert lehetséges titkokat fekete dobozzal takarja, és így másolja"/>
+            </StackPanel>
+            <Button x:Name="CloseBtn" Style="{StaticResource CircleButton}" ToolTip="Bezárás"
+                    HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8">
+                <Path Data="M0,0 L8,8 M8,0 L0,8" Stroke="White" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </Button>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8">
+                <Button x:Name="PinBtn" Style="{StaticResource CircleButton}" ToolTip="Kitűzés a képernyőre" Margin="0,0,6,0">
+                    <Path Data="M4.5,1 H8.5 M5.5,1 V5 L3,7.5 H10 L7.5,5 V1 M6.5,7.5 V11.5" Stroke="White" StrokeThickness="1.3"
+                          StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                </Button>
+                <Button x:Name="EditBtn" Style="{StaticResource CircleButton}" ToolTip="Szerkesztés">
+                    <Path Data="M1,11 L1.6,8.4 L8.4,1.6 L10.4,3.6 L3.6,10.4 Z M7,3 L9,5" Stroke="White" StrokeThickness="1.4"
+                          StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                </Button>
+            </StackPanel>
+            <TextBlock x:Name="HintText" Text="Húzd ki fájlként, vagy kattints a szerkesztéshez" Foreground="#CCFFFFFF" FontSize="10.5"
+                       HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="8,0,8,9" TextTrimming="CharacterEllipsis"/>
+        </Grid>
+
+        <!-- Status toast ("Másolva") -->
+        <Border x:Name="Toast" Opacity="0" IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center"
+                Background="#E61C1C1E" CornerRadius="16" Padding="14,6" BorderBrush="#33FFFFFF" BorderThickness="1">
+            <StackPanel Orientation="Horizontal">
+                <Path Data="M1,5 L4.5,8.5 L11,1" Stroke="#30D158" StrokeThickness="1.8" StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round" StrokeLineJoin="Round" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                <TextBlock x:Name="ToastText" Text="Másolva" Foreground="White" FontSize="12.5" FontWeight="SemiBold"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Detection badge slot (reserved for smart redaction) -->
+        <Border x:Name="Badge" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="8"
+                Background="#E6FF9F0A" CornerRadius="6" Padding="7,3">
+            <TextBlock x:Name="BadgeText" Foreground="#1C1C1E" FontSize="11" FontWeight="SemiBold"/>
+        </Border>
+    </Grid>
+</Window>

@@ -1,0 +1,158 @@
+<Window x:Class="ShotKit.EditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:ShotKit"
+        Title="ShotKit" Background="{StaticResource WindowBg}" Foreground="{StaticResource Text}"
+        FontFamily="{StaticResource UiFont}" FontSize="13" UseLayoutRounding="True"
+        WindowStartupLocation="Manual" MinWidth="760" MinHeight="460">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Toolbar -->
+        <Border Grid.Row="0" Background="{StaticResource BarBg}" BorderBrush="{StaticResource Hairline}" BorderThickness="0,0,0,1" Padding="10,7">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                <RadioButton x:Name="ToolSelect" Style="{StaticResource ToolButton}" GroupName="tool" ToolTip="Kijelölés és mozgatás  (V)">
+                    <Path Style="{StaticResource IconStroke}" Data="M5,2.5 L5,14.5 L8.2,11.4 L10.4,15.8 L12.2,14.9 L10,10.6 L14.4,10.6 Z"/>
+                </RadioButton>
+                <RadioButton x:Name="ToolArrow" Style="{StaticResource ToolButton}" GroupName="tool" ToolTip="Nyíl  (A)">
+                    <Path Style="{StaticResource IconStroke}" Data="M3.5,14.5 L14,4 M7.5,4 L14,4 L14,10.5"/>
+                </RadioButton>
+                <RadioButton x:Name="ToolRect" Style="{StaticResource ToolButton}" GroupName="tool" ToolTip="Keret  (R)">
+                    <Path Style="{StaticResource IconStroke}" Data="M5,3.5 H13 A2,2 0 0 1 15,5.5 V12.5 A2,2 0 0 1 13,14.5 H5 A2,2 0 0 1 3,12.5 V5.5 A2,2 0 0 1 5,3.5 Z"/>
+                </RadioButton>
+                <RadioButton x:Name="ToolHighlight" Style="{StaticResource ToolButton}" GroupName="tool" ToolTip="Kiemelő  (H)">
+                    <Grid Width="18" Height="18">
+                        <Path Style="{StaticResource IconFill}" Opacity="0.45" Data="M2,11 H16 V15 H2 Z"/>
+                        <Path Style="{StaticResource IconStroke}" Data="M6,10.5 L11.5,3 L14.5,5.2 L9,12.7 Z M6,10.5 L5,13 L9,12.7"/>
+                    </Grid>
+                </RadioButton>
+                <RadioButton x:Name="ToolStep" Style="{StaticResource ToolButton}" GroupName="tool" ToolTip="Számozott lépés  (N)">
+                    <Grid Width="18" Height="18">
+                        <Path Style="{StaticResource IconStroke}" Data="M9,2 A7,7 0 1 1 8.99,2 Z"/>
+                        <TextBlock Text="1" FontSize="9.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" Margin="0,0,0,1"/>
+                    </Grid>
+                </RadioButton>
+                <RadioButton x:Name="ToolText" Style="{StaticResource ToolButton}" GroupName="tool" ToolTip="Szöveg  (T)">
+                    <Path Style="{StaticResource IconStroke}" Data="M4,4.5 H14 M9,4.5 V14.5 M7,14.5 H11"/>
+                </RadioButton>
+                <RadioButton x:Name="ToolRedact" Style="{StaticResource ToolButton}" GroupName="tool" ToolTip="Kitakarás tömör dobozzal  (B)">
+                    <Path Style="{StaticResource IconFill}" Data="M3,6 H15 A1,1 0 0 1 16,7 V11 A1,1 0 0 1 15,12 H3 A1,1 0 0 1 2,11 V7 A1,1 0 0 1 3,6 Z"/>
+                </RadioButton>
+                <RadioButton x:Name="ToolPixelate" Style="{StaticResource ToolButton}" GroupName="tool" ToolTip="Pixelezés  (U)">
+                    <Grid Width="18" Height="18">
+                        <Path Style="{StaticResource IconFill}" Data="M3,3 H8.5 V8.5 H3 Z M9.5,9.5 H15 V15 H9.5 Z"/>
+                        <Path Style="{StaticResource IconFill}" Opacity="0.4" Data="M9.5,3 H15 V8.5 H9.5 Z M3,9.5 H8.5 V15 H3 Z"/>
+                    </Grid>
+                </RadioButton>
+                <RadioButton x:Name="ToolCrop" Style="{StaticResource ToolButton}" GroupName="tool" ToolTip="Vágás  (C)">
+                    <Path Style="{StaticResource IconStroke}" Data="M5,1.5 V13 H16.5 M1.5,5 H13 V16.5"/>
+                </RadioButton>
+                <Button x:Name="BeautyBtn" Style="{StaticResource IconButton}" ToolTip="Szép háttér: színátmenet, lekerekítés, árnyék  (G) — kattints újra a következő színhez">
+                    <Grid Width="18" Height="18">
+                        <Path Style="{StaticResource IconStroke}" Data="M3,2.5 H15 A1.5,1.5 0 0 1 16.5,4 V14 A1.5,1.5 0 0 1 15,15.5 H3 A1.5,1.5 0 0 1 1.5,14 V4 A1.5,1.5 0 0 1 3,2.5 Z"/>
+                        <Path Style="{StaticResource IconFill}" Opacity="0.55" Data="M5.5,6 H12.5 V12 H5.5 Z"/>
+                    </Grid>
+                </Button>
+                <Button x:Name="AutoRedactBtn" Style="{StaticResource IconButton}" ToolTip="Lehetséges titkok automatikus kitakarása  (K)">
+                    <Path Style="{StaticResource IconStroke}" Data="M9,1.8 L15,4 V8.5 C15,12.3 12.4,15.2 9,16.3 C5.6,15.2 3,12.3 3,8.5 V4 Z M6.2,8.8 L8.2,10.8 L12,7"/>
+                </Button>
+
+                <Border Style="{StaticResource ToolSeparator}"/>
+                <StackPanel x:Name="SwatchPanel" Orientation="Horizontal"/>
+                <Border Style="{StaticResource ToolSeparator}"/>
+
+                <RadioButton x:Name="SizeS" Style="{StaticResource ToolButton}" GroupName="size" ToolTip="Vékony  ([)">
+                    <Ellipse Width="5" Height="5" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"/>
+                </RadioButton>
+                <RadioButton x:Name="SizeM" Style="{StaticResource ToolButton}" GroupName="size" ToolTip="Közepes">
+                    <Ellipse Width="8" Height="8" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"/>
+                </RadioButton>
+                <RadioButton x:Name="SizeL" Style="{StaticResource ToolButton}" GroupName="size" ToolTip="Vastag  (])">
+                    <Ellipse Width="12" Height="12" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"/>
+                </RadioButton>
+
+                <Border Style="{StaticResource ToolSeparator}"/>
+                <Button x:Name="UndoBtn" Style="{StaticResource IconButton}" ToolTip="Visszavonás  (Ctrl+Z)">
+                    <Path Style="{StaticResource IconStroke}" Data="M6.5,4.5 L3.5,7.5 L6.5,10.5 M3.5,7.5 H11 A3.75,3.75 0 0 1 11,15 H8"/>
+                </Button>
+                <Button x:Name="RedoBtn" Style="{StaticResource IconButton}" ToolTip="Újra  (Ctrl+Y)">
+                    <Path Style="{StaticResource IconStroke}" Data="M11.5,4.5 L14.5,7.5 L11.5,10.5 M14.5,7.5 H7 A3.75,3.75 0 0 0 7,15 H10"/>
+                </Button>
+            </StackPanel>
+        </Border>
+
+        <!-- Stage -->
+        <Grid x:Name="Stage" Grid.Row="1" Background="{StaticResource StageBg}" ClipToBounds="True">
+            <!-- Possible secrets notice -->
+            <Border x:Name="FindingsBar" Visibility="Collapsed" Panel.ZIndex="2" HorizontalAlignment="Center" VerticalAlignment="Top"
+                    Margin="0,12,0,0" Background="#F22C2C2E" BorderBrush="#66FF9F0A" BorderThickness="1" CornerRadius="10" Padding="14,7,8,7">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="16" ShadowDepth="2" Direction="270" Opacity="0.4"/>
+                </Border.Effect>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock x:Name="FindingsText" VerticalAlignment="Center" Foreground="{StaticResource Text}"/>
+                    <Button x:Name="FindingsRedactBtn" Style="{StaticResource PrimaryButton}" Content="Kitakarás" Margin="14,0,0,0"
+                            Padding="12,5" Background="#FFFF9F0A" Foreground="#1C1C1E"/>
+                    <Button x:Name="FindingsDismissBtn" Style="{StaticResource IconButton}" ToolTip="Elrejtés" Margin="4,0,0,0">
+                        <Path Data="M0,0 L8,8 M8,0 L0,8" Stroke="#AEAEB2" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                    </Button>
+                </StackPanel>
+            </Border>
+            <Viewbox x:Name="Fit" Stretch="Uniform" StretchDirection="DownOnly" Margin="32">
+              <!-- "Szép háttér" preview: gradient frame around the capture (padding in image pixels) -->
+              <Border x:Name="BeautyFrame" Padding="0">
+                <Grid x:Name="SurfaceHost">
+                    <Border x:Name="ShadowCard" Background="#000000">
+                        <Border.Effect>
+                            <DropShadowEffect BlurRadius="40" ShadowDepth="6" Direction="270" Opacity="0.55"/>
+                        </Border.Effect>
+                    </Border>
+                    <local:AnnotationSurface x:Name="Surface" Cursor="Cross"/>
+                    <Canvas x:Name="TextLayer"/>
+                </Grid>
+              </Border>
+            </Viewbox>
+
+            <Border x:Name="Toast" Opacity="0" IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                    Margin="0,0,0,18" Background="#F22C2C2E" CornerRadius="18" Padding="16,8" BorderBrush="{StaticResource Border}" BorderThickness="1">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="16" ShadowDepth="2" Direction="270" Opacity="0.4"/>
+                </Border.Effect>
+                <StackPanel Orientation="Horizontal">
+                    <Path Data="M1,5 L4.5,8.5 L11,1" Stroke="#30D158" StrokeThickness="1.8" StrokeStartLineCap="Round"
+                          StrokeEndLineCap="Round" StrokeLineJoin="Round" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <TextBlock x:Name="ToastText" FontWeight="SemiBold"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Bottom bar -->
+        <Border Grid.Row="2" Background="{StaticResource BarBg}" BorderBrush="{StaticResource Hairline}" BorderThickness="0,1,0,0" Padding="16,9">
+            <DockPanel LastChildFill="False">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" DockPanel.Dock="Left">
+                    <TextBlock x:Name="SizeInfo" Foreground="{StaticResource TextMuted}"/>
+                    <TextBlock x:Name="ShortcutInfo" Foreground="#5E5E63" Margin="16,0,0,0"
+                               Text="V A R H N T B U C · K kitakarás · G háttér · Ctrl+C másolás"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                    <Button x:Name="CopyTextBtn" Style="{StaticResource IconButton}" ToolTip="Szöveg másolása a képről (OCR)">
+                        <Path Style="{StaticResource IconStroke}" Data="M2.5,14 L6,4 L9.5,14 M3.7,10.6 H8.3 M11.5,9 C11.5,7.4 15.5,7.4 15.5,9 V14 M15.5,11 C13.5,10.5 11,11 11,12.6 C11,14.4 14,14.6 15.5,12.8"/>
+                    </Button>
+                    <Button x:Name="PinBtn" Style="{StaticResource IconButton}" ToolTip="Kitűzés a képernyőre  (P)">
+                        <Path Style="{StaticResource IconStroke}" Data="M6.5,2.5 H11.5 M7.5,2.5 V7 L4.5,10 H13.5 L10.5,7 V2.5 M9,10 V15.5"/>
+                    </Button>
+                    <Button x:Name="FolderBtn" Style="{StaticResource IconButton}" ToolTip="Mappa megnyitása" Margin="0,0,6,0">
+                        <Path Style="{StaticResource IconStroke}" Data="M2.5,5 A1.5,1.5 0 0 1 4,3.5 H7.2 L8.8,5.2 H14 A1.5,1.5 0 0 1 15.5,6.7 V13 A1.5,1.5 0 0 1 14,14.5 H4 A1.5,1.5 0 0 1 2.5,13 Z"/>
+                    </Button>
+                    <Button x:Name="SaveAsBtn" Style="{StaticResource SecondaryButton}" Content="Mentés másként…"/>
+                    <Button x:Name="CopyBtn" Style="{StaticResource PrimaryButton}" Content="Másolás" Margin="8,0,0,0"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>

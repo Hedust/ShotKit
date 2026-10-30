@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<title>Screenshot tool – drótváz</title>
+<style>
+  /* Szándékosan durva vázlat: rendszerfont, szürke, vékony keretek. Nem végleges design. */
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; font: 14px/1.4 system-ui, sans-serif; color: #222; background: #f4f4f4; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #666; margin: 0 0 8px; }
+  .row { display: flex; gap: 24px; align-items: flex-start; }
+  .frame { border: 1.5px solid #888; background: #fff; border-radius: 6px; position: relative; overflow: hidden; }
+  .note { font-size: 12px; color: #777; margin-top: 6px; max-width: 360px; }
+  .dashed { border: 1.5px dashed #555; }
+
+  /* 1. állapot: kijelölés a befagyasztott képernyőn */
+  .s1 { width: 360px; height: 230px; background: repeating-linear-gradient(45deg,#e6e6e6 0 8px,#ededed 8px 16px); }
+  .s1 .dim { position: absolute; inset: 0; background: rgba(0,0,0,.35); }
+  .s1 .sel { position: absolute; left: 70px; top: 50px; width: 200px; height: 110px; background: #fff; border: 1.5px solid #222; }
+  .s1 .size { position: absolute; left: 70px; top: 164px; font: 11px monospace; background: #222; color: #fff; padding: 1px 5px; border-radius: 3px; }
+  .s1 .mag { position: absolute; right: 12px; top: 12px; width: 64px; height: 64px; border: 1.5px solid #222; background: #fff; font: 10px monospace; display: grid; place-items: center; }
+
+  /* 2. állapot: lebegő bélyegkép a jobb alsó sarokban */
+  .s2 { width: 360px; height: 230px; background: #e9e9e9; }
+  .thumb { position: absolute; right: 14px; bottom: 14px; width: 170px; background: #fff; border: 1.5px solid #333; border-radius: 6px; padding: 6px; box-shadow: 0 2px 0 #999; }
+  .thumb .img { height: 80px; background: repeating-linear-gradient(0deg,#ddd 0 6px,#eee 6px 12px); border: 1px solid #aaa; }
+  .thumb .badge { display: inline-block; margin-top: 6px; font-size: 11px; border: 1.5px solid #222; border-radius: 3px; padding: 0 5px; }
+  .thumb .acts { display: flex; gap: 4px; margin-top: 6px; }
+  .thumb .acts span { flex: 1; text-align: center; font-size: 11px; border: 1px solid #999; border-radius: 3px; padding: 2px 0; }
+
+  /* 3. állapot: szerkesztő */
+  .s3 { width: 760px; }
+  .toolbar { display: flex; gap: 4px; padding: 6px; border-bottom: 1px solid #aaa; background: #fafafa; }
+  .tool { border: 1px solid #999; border-radius: 4px; padding: 3px 8px; font-size: 12px; background: #fff; }
+  .tool kbd { font: 10px monospace; color: #666; margin-left: 4px; }
+  .tool.on { border: 2px solid #222; }
+  .body { display: flex; }
+  .canvas { flex: 1; height: 300px; position: relative; background: #fff; margin: 10px; border: 1px solid #bbb; font: 12px monospace; padding: 12px; color: #555; }
+  .canvas .line { margin: 6px 0; }
+  .redact-sug { display: inline-block; border: 2px dashed #222; padding: 0 4px; background: repeating-linear-gradient(45deg,#ccc 0 4px,#e5e5e5 4px 8px); color: transparent; }
+  .redact-ok { display: inline-block; background: #111; color: transparent; padding: 0 4px; }
+  .arrow { position: absolute; right: 90px; top: 150px; font: 28px sans-serif; }
+  .step { position: absolute; right: 60px; top: 185px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #222; display: grid; place-items: center; font: bold 12px sans-serif; }
+  .side { width: 220px; border-left: 1px solid #aaa; padding: 10px; background: #fafafa; }
+  .item { border: 1px solid #aaa; border-radius: 4px; padding: 6px; margin-bottom: 6px; background: #fff; font-size: 12px; }
+  .item b { display: block; font-size: 11px; color: #666; font-weight: 600; }
+  .item .yn { margin-top: 4px; display: flex; gap: 4px; }
+  .item .yn span { border: 1px solid #999; border-radius: 3px; padding: 0 6px; font-size: 11px; }
+  .footer { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; border-top: 1px solid #aaa; background: #fafafa; font-size: 12px; }
+  .btn { border: 1.5px solid #222; border-radius: 4px; padding: 3px 10px; background: #fff; }
+  .btn.primary { background: #222; color: #fff; }
+</style>
+</head>
+<body>
+
+<div class="row">
+  <div>
+    <h2>1 · Kijelölés (PrtScn)</h2>
+    <!-- Minden monitoron saját, előre létrehozott overlay; a képernyő be van fagyasztva, így nincs "mozgó" tartalom. -->
+    <div class="frame s1">
+      <div class="dim"></div>
+      <div class="sel"></div>
+      <div class="size">812 × 446</div>
+      <div class="mag">nagyító<br>+ pixel</div>
+    </div>
+    <div class="note">Befagyasztott képernyő, sötétített háttér. Méret a kijelölés alatt, nagyító a pontos szélekhez. Esc = mégse, Enter = teljes ablak.</div>
+  </div>
+
+  <div>
+    <h2>2 · Lebegő bélyegkép</h2>
+    <!-- A kép ekkor már a vágólapon van ÉS el van mentve. A felismerés a háttérben fut; ha talál valamit, jelvény jelenik meg. -->
+    <div class="frame s2">
+      <div class="thumb">
+        <div class="img"></div>
+        <span class="badge">⚠ 3 titok — kitakarjam?</span>
+        <div class="acts"><span>Szerkeszt</span><span>Kitakar + másol</span><span>✕</span></div>
+      </div>
+    </div>
+    <div class="note">Vágólapon + mentve: Pictures\Shots\2026-10\. 5 mp után elhalványul (hover közben nem). A „Kitakar + másol” szerkesztő nélkül cseréli a vágólapot a kitakart változatra.</div>
+  </div>
+</div>
+
+<div style="margin-top:28px">
+  <h2>3 · Szerkesztő</h2>
+  <div class="frame s3">
+    <!-- Egybetűs eszközök: a kéz a billentyűzeten marad. -->
+    <div class="toolbar">
+      <span class="tool on">Nyíl<kbd>A</kbd></span>
+      <span class="tool">Keret<kbd>R</kbd></span>
+      <span class="tool">Kiemelő<kbd>H</kbd></span>
+      <span class="tool">Lépés ①<kbd>N</kbd></span>
+      <span class="tool">Szöveg<kbd>T</kbd></span>
+      <span class="tool">Kitakar ■<kbd>B</kbd></span>
+      <span class="tool">Blur (díszítés)<kbd>U</kbd></span>
+      <span class="tool">Vágás<kbd>C</kbd></span>
+      <span style="flex:1"></span>
+      <span class="tool">↶<kbd>Ctrl+Z</kbd></span>
+    </div>
+    <div class="body">
+      <div class="canvas">
+        <div class="line">$ cat .env</div>
+        <div class="line">DATABASE_URL=postgres://app@db:5432/prod</div>
+        <div class="line">GITHUB_TOKEN=<span class="redact-sug">ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxx</span></div>
+        <div class="line">OPENAI_API_KEY=<span class="redact-ok">sk-proj-xxxxxxxxxxxxxxxxxxxxxx</span></div>
+        <div class="line">ADMIN_EMAIL=<span class="redact-sug">someone@example.com</span></div>
+        <div class="line">$ npm run deploy</div>
+        <div class="arrow">↙</div>
+        <div class="step">1</div>
+      </div>
+      <!-- A felismert elemek listája: minden javaslat egy szerkeszthető annotáció, egyenként elfogadható/elvethető. -->
+      <div class="side">
+        <h2>Felismert (3)</h2>
+        <div class="item"><b>GitHub token · gitleaks</b>ghp_••••3f9a<div class="yn"><span>✓ kitakar</span><span>✕</span></div></div>
+        <div class="item"><b>OpenAI kulcs · elfogadva</b>sk-proj-••••<div class="yn"><span>visszavon</span></div></div>
+        <div class="item"><b>E-mail · regex</b>someone@…<div class="yn"><span>✓ kitakar</span><span>✕</span></div></div>
+        <div class="note">Szaggatott = javaslat, fekete = elfogadva. Exportkor mindig tömör doboz, soha nem blur.</div>
+      </div>
+    </div>
+    <div class="footer">
+      <span>✓ Export-ellenőrzés: a kész képen újrafuttatott OCR nem talált titkot</span>
+      <span><span class="btn">Mentés másként</span> <span class="btn primary">Másolás (Ctrl+C)</span></span>
+    </div>
+  </div>
+</div>
+
+</body>
+</html>

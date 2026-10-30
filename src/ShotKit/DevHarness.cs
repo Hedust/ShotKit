@@ -1,0 +1,290 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+
+namespace ShotKit;
+
+/// <summary>
+/// `ShotKit.exe --render-ui &lt;dir&gt;` renders the main surfaces to PNGs with a synthetic screenshot,
+/// so the look can be reviewed without clicking through the app.
+/// </summary>
+internal static class DevHarness
+{
+    public static void RenderUi(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        var sample = SampleScreenshot(1280, 760);
+        var rec = new CaptureRecord { Directory = dir, BaseName = "sample", CreatedAt = DateTime.Now, Bitmap = sample, Scale = 1 };
+        var app = Application.Current;
+
+        // Run detection first so the editor shows its findings notice in the render.
+        OcrService.FindSecretsAsync(rec).GetAwaiter().GetResult();
+
+        // 1) Editor with a few annotations
+        var editor = new EditorWindow(rec);
+        var red = Color.FromRgb(0xFF, 0x3B, 0x30);
+        editor.AddForPreview(new RedactAnnotation { R = new Rect(441, 188, 392, 28), Size = 5 });
+        editor.AddForPreview(new RectAnnotation { R = new Rect(304, 236, 360, 46), Color = red, Size = 5 });
+        editor.AddForPreview(new StepAnnotation { Center = new Point(304, 236), Number = 1, Color = red, Size = 5 });
+        editor.AddForPreview(new HighlightAnnotation { R = new Rect(312, 300, 470, 34), Color = Color.FromRgb(0xFF, 0xCC, 0x00), Size = 5 });
+        editor.AddForPreview(new StepAnnotation { Center = new Point(304, 300), Number = 2, Color = red, Size = 5 });
+        editor.AddForPreview(new ArrowAnnotation { Start = new Point(960, 470), End = new Point(690, 272), Color = red, Size = 5 });
+        editor.AddForPreview(new TextAnnotation { Origin = new Point(900, 478), Text = "Ezt kell átírni", Color = red, Size = 5 });
+        editor.AddForPreview(new PixelateAnnotation { R = new Rect(430, 534, 360, 34), Size = 5 });
+        editor.Show();
+
+        app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+        {
+            Snap((FrameworkElement)editor.Content, Path.Combine(dir, "editor.png"));
+            var flat = AnnotationSurface.Export(sample, editor.ItemsForPreview, null);
+            Storage.WritePng(flat, Path.Combine(dir, "export.png"));
+            Storage.WritePng(Beauty.Apply(flat, Beauty.Presets[0]), Path.Combine(dir, "beauty.png"));
+            editor.Close();
+
+            // 2) Thumbnail, idle and hovered
+            var monitor = ScreenCapture.GetMonitors()[0];
+            var thumb = new ThumbnailWindow(rec, monitor);
+            thumb.ShowFindings(OcrService.FindSecretsAsync(rec).GetAwaiter().GetResult());
+            thumb.Show();
+            app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+            {
+                Snap(thumb.Root, Path.Combine(dir, "thumb.png"), dark: true);
+                thumb.HoverLayer.Opacity = 1;
+                thumb.UpdateLayout();
+                Snap(thumb.Root, Path.Combine(dir, "thumb-hover.png"), dark: true);
+                thumb.Close();
+
+                // 3) Capture overlay with a selection in progress
+                var overlay = new OverlayWindow(CaptureSession.Preview(), monitor, sample, new(), primary: false);
+                overlay.Show();
+                app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+                {
+                    overlay.SimulateSelection(new Int32Rect(300, 200, 560, 300), new Point(860, 500));
+                    overlay.UpdateLayout();
+                    Snap((FrameworkElement)overlay.Content, Path.Combine(dir, "overlay.png"));
+                    overlay.Close();
+                    app.Shutdown();
+                });
+            });
+        });
+    }
+
+    /// <summary>
+    /// `ShotKit.exe --selftest &lt;dir&gt;`: runs the real pipeline on the live desktop without touching
+    /// mouse or keyboard (cold + warm capture, region select, save, clipboard, thumbnail, editor).
+    /// </summary>
+    public static void SelfTest(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        var app = Application.Current;
+        var report = new System.Collections.Generic.List<string>();
+        void Check(bool ok, string what) => report.Add((ok ? "OK    " : "FAIL  ") + what);
+
+        void After(int ms, Action a)
+        {
+            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            t.Tick += (_, _) => { t.Stop(); a(); };
+            t.Start();
+        }
+
+        void Finish()
+        {
+            File.WriteAllLines(Path.Combine(dir, "report.txt"), report);
+            app.Shutdown();
+        }
+
+        void OnResult(CaptureResult? result)
+        {
+            Check(result != null, "capture returned a result");
+            if (result == null) { Finish(); return; }
+            Check(result.Bitmap.PixelWidth == 900 && result.Bitmap.PixelHeight == 560,
+                $"region size {result.Bitmap.PixelWidth}x{result.Bitmap.PixelHeight} (expected 900x560)");
+
+            var (rec, _) = App.Deliver(result);
+            long delivered = CaptureSession.Clock.ElapsedMilliseconds;
+            Check(Clipboard.ContainsImage(), "clipboard holds the image");
+            var formats = Clipboard.GetDataObject()?.GetFormats() ?? Array.Empty<string>();
+            Check(Array.IndexOf(formats, "ExcludeClipboardContentFromMonitorProcessing") >= 0, "clipboard excluded from Win+V history / cloud");
+            Check(Array.IndexOf(formats, "PNG") >= 0, "clipboard has PNG format");
+            report.Add($"INFO  delivered (thumbnail shown) {delivered} ms after capture start");
+            var detectWatch = System.Diagnostics.Stopwatch.StartNew();
+            var found = OcrService.FindSecretsAsync(rec).GetAwaiter().GetResult();
+            report.Add($"INFO  background OCR + secret detection: {found.Count} finding(s), {detectWatch.ElapsedMilliseconds} ms after delivery");
+
+            After(600, () =>
+            {
+                // Grab the real composited desktop corner to see the thumbnail as the user does.
+                var monitors = ScreenCapture.GetMonitors();
+                var m = result.Monitor;
+                var (desk, virt) = ScreenCapture.CaptureVirtualScreen();
+                int w = Math.Min(520, m.WorkArea.Width), h = Math.Min(420, m.WorkArea.Height);
+                var corner = new Int32Rect(m.WorkArea.X - virt.X, m.WorkArea.Y + m.WorkArea.Height - h - virt.Y, w, h);
+                Storage.WritePng(ScreenCapture.Crop(desk, corner), Path.Combine(dir, "screen-thumbnail.png"));
+
+                EditorWindow.Open(rec);
+                After(700, () =>
+                {
+                    foreach (Window win in app.Windows)
+                        if (win is EditorWindow ed)
+                        {
+                            Snap((FrameworkElement)ed.Content, Path.Combine(dir, "editor-real.png"));
+                            ed.Close();
+                        }
+
+                    var deadline = DateTime.Now.AddSeconds(4);
+                    while (DateTime.Now < deadline && (!File.Exists(rec.RawPath) || new FileInfo(rec.RawPath).Length == 0))
+                        System.Threading.Thread.Sleep(50);
+                    Check(File.Exists(rec.RawPath) && new FileInfo(rec.RawPath).Length > 0, "raw PNG saved: " + rec.RawPath);
+                    Check(File.Exists(rec.SidecarPath), "sidecar JSON saved");
+                    Check(!rec.RawPath.Contains("OneDrive", StringComparison.OrdinalIgnoreCase), "save location is not under OneDrive");
+                    Check(monitors.Count > 0, $"{monitors.Count} monitor(s): " + string.Join(", ",
+                        monitors.ConvertAll(x => $"{x.Bounds.Width}x{x.Bounds.Height}@{x.Scale:0.##}")));
+                    Finish();
+                });
+            });
+        }
+
+        // Startup warm-up exactly like the tray app does; then the first real capture (cancelled);
+        // then a second capture that selects a region and goes through the whole pipeline.
+        App.Warmup();
+        After(1500, () =>
+        {
+            CaptureSession.Start(_ => { });
+            app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+            {
+                long first = CaptureSession.Active?.PrimaryOverlay?.FirstFrameMs ?? -1;
+                CaptureSession.Active?.Cancel();
+                report.Add($"INFO  first capture after startup: overlay frame {first} ms after hotkey");
+                Check(first >= 0 && first < 300, "first capture overlay appears < 300 ms");
+                After(300, WarmRun);
+            });
+        });
+
+        void WarmRun()
+        {
+                CaptureSession.Start(OnResult);
+                app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+                {
+                    var s = CaptureSession.Active;
+                    long warm = s?.PrimaryOverlay?.FirstFrameMs ?? -1;
+                    report.Add($"INFO  warm: first overlay frame {warm} ms after hotkey");
+                    Check(warm >= 0 && warm < 250, "warm overlay appears < 250 ms");
+                    if (s?.PrimaryOverlay is { } o)
+                    {
+                        o.SimulateSelection(new Int32Rect(80, 80, 900, 560), new Point(980, 640));
+                        o.UpdateLayout();
+                        Snap((FrameworkElement)o.Content, Path.Combine(dir, "overlay-real.png"));
+                    }
+                    s?.FinishForTest(new Int32Rect(80, 80, 900, 560));
+                });
+        }
+    }
+
+    /// <summary>`ShotKit.exe --ocr &lt;dir&gt; [image.png]`: OCR + secret detection, writes findings and a redacted export.</summary>
+    public static void OcrTest(string dir, string? imagePath)
+    {
+        Directory.CreateDirectory(dir);
+        BitmapSource image = imagePath != null ? LoadPng(imagePath) : SampleScreenshot(1280, 760);
+        var app = Application.Current;
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var ocr = WinOcr.Recognize(image, preferEnglish: true);
+            long ocrMs = sw.ElapsedMilliseconds;
+            var findings = ocr == null ? new System.Collections.Generic.List<Finding>() : SecretDetector.Detect(ocr);
+            var lines = new System.Collections.Generic.List<string>
+            {
+                $"ocr: {(ocr == null ? "UNAVAILABLE" : ocr.Language)} in {ocrMs} ms, detect total {sw.ElapsedMilliseconds} ms",
+                "--- text ---",
+                ocr?.Text ?? "",
+                "--- findings ---",
+            };
+            foreach (var f in findings) lines.Add($"{(f.Certain ? "SECRET " : "maybe  ")} {f.Kind,-22} {f.Box}");
+            File.WriteAllLines(Path.Combine(dir, "ocr-report.txt"), lines);
+            app.Dispatcher.Invoke(() =>
+            {
+                var items = new System.Collections.Generic.List<Annotation>();
+                foreach (var f in findings) items.Add(new RedactAnnotation { R = f.Box });
+                Storage.WritePng(AnnotationSurface.Export(image, items, null), Path.Combine(dir, "ocr-redacted.png"));
+                app.Shutdown();
+            });
+        });
+    }
+
+    private static BitmapSource LoadPng(string path)
+    {
+        var img = new BitmapImage();
+        img.BeginInit();
+        img.CacheOption = BitmapCacheOption.OnLoad;
+        img.UriSource = new Uri(Path.GetFullPath(path));
+        img.EndInit();
+        img.Freeze();
+        return img;
+    }
+
+    private static void Snap(FrameworkElement el, string path, bool dark = false)
+    {
+        var dpi = VisualTreeHelper.GetDpi(el);
+        int w = (int)Math.Ceiling(el.ActualWidth * dpi.DpiScaleX), h = (int)Math.Ceiling(el.ActualHeight * dpi.DpiScaleY);
+        var rtb = new RenderTargetBitmap(w, h, dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+        // Draw through a VisualBrush so the element's own margin/offset does not shift it out of frame.
+        var v = new DrawingVisual();
+        using (var dc = v.RenderOpen())
+        {
+            var bounds = new Rect(0, 0, el.ActualWidth, el.ActualHeight);
+            if (dark) dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x3A, 0x4A, 0x5E)), null, bounds);
+            dc.DrawRectangle(new VisualBrush(el), null, bounds);
+        }
+        rtb.Render(v);
+        Storage.WritePng(rtb, path);
+    }
+
+    /// <summary>A fake dark code editor, including fake secrets for redaction tests.</summary>
+    public static BitmapSource SampleScreenshot(int w, int h)
+    {
+        var v = new DrawingVisual();
+        var mono = new Typeface("Cascadia Mono, Consolas");
+        var ui = new Typeface("Segoe UI");
+        using (var dc = v.RenderOpen())
+        {
+            dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E)), null, new Rect(0, 0, w, h));
+            dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x32, 0x32, 0x33)), null, new Rect(0, 0, w, 36));
+            dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x25, 0x25, 0x26)), null, new Rect(0, 36, 240, h - 36));
+            Text(dc, "app — settings.env — Visual Studio Code", ui, 13, Color.FromRgb(0xCC, 0xCC, 0xCC), 16, 9);
+            string[] files = { "src", "  api", "  web", "settings.env", "README.md", "package.json" };
+            for (int i = 0; i < files.Length; i++)
+                Text(dc, files[i], ui, 13, Color.FromRgb(0xB0, 0xB0, 0xB0), 22, 60 + i * 26);
+
+            string[] lines =
+            {
+                "# Production settings",
+                "DATABASE_URL=postgres://app@db.internal:5432/prod",
+                "GITHUB_TOKEN=ghp_8fK2xQ9vLmN4pR7sT1uW3yZ6aB0cD5eF2gH8",
+                "ADMIN_EMAIL=ops-team@example.com",
+                "FEATURE_FLAGS=new-checkout,dark-mode",
+                "LOG_LEVEL=info",
+                "",
+                "# Payments",
+                "STRIPE_KEY=sk_live_51Hx9mQ2eZvKYlo2C8Wn4Tq7Rb",
+                "WEBHOOK_URL=https://hooks.example.com/pay",
+            };
+            for (int i = 0; i < lines.Length; i++)
+            {
+                Text(dc, (i + 1).ToString(CultureInfo.InvariantCulture), mono, 14, Color.FromRgb(0x6E, 0x76, 0x81), 262, 78 + i * 58);
+                var color = lines[i].StartsWith('#') ? Color.FromRgb(0x6A, 0x99, 0x55) : Color.FromRgb(0xD4, 0xD4, 0xD4);
+                Text(dc, lines[i], mono, 16, color, 318, 76 + i * 58);
+            }
+        }
+        var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(v);
+        rtb.Freeze();
+        return rtb;
+    }
+
+    private static void Text(DrawingContext dc, string s, Typeface tf, double size, Color c, double x, double y) =>
+        dc.DrawText(new FormattedText(s, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, tf, size, new SolidColorBrush(c), 1.0), new Point(x, y));
+}
