@@ -226,7 +226,7 @@ public partial class App : Application
             var thumb = new ThumbnailWindow(rec, monitor) { Left = -32000, Top = -32000 };
             thumb.ContentRendered += (_, _) => thumb.Close();
             thumb.Show();
-            Log.Write($"warmup done in {sw.ElapsedMilliseconds} ms");
+            Log.Write($"warmup done in {sw.ElapsedMilliseconds} ms on .NET {Environment.Version}");
             ScheduleTrim(TimeSpan.FromSeconds(2));
         }
         catch (Exception ex)

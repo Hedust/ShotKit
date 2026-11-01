@@ -32,7 +32,9 @@ CleanShot-ihletésű képernyőfotó-eszköz Windowsra. Könnyű (kb. 0,5 MB-os 
 
 ## Telepítés és futtatás
 
-Követelmény: Windows 10/11, [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0).
+Követelmény: Windows 10/11 és [.NET Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) 8-as vagy újabb verziója (ajánlott: .NET 10).
+A ShotKit mindig a gépen lévő legújabb .NET-tel fut (`RollForward=LatestMajor`), így egy újabb .NET telepítése után sem kell új verzió.
+A .NET biztonsági frissítéseit a Windows Update telepíti, ha be van kapcsolva a *Beállítások → Windows Update → Speciális beállítások → Frissítések fogadása más Microsoft-termékekhez*.
 
 ```powershell
 # Kiadási build: egyetlen ~0,5 MB-os exe a dist\ mappába
