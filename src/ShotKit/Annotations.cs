@@ -6,7 +6,9 @@ using System.Windows.Media.Imaging;
 
 namespace ShotKit;
 
-internal enum Tool { Select, Arrow, Rect, Highlight, Step, Text, Redact, Pixelate, Crop }
+internal enum Tool { Select, Arrow, Shape, Highlight, Step, Text, Redact, Pixelate, Crop }
+
+internal enum ShapeKind { Rectangle, Rounded, Ellipse, Triangle, Line }
 
 /// <summary>Everything an annotation needs to draw itself. Coordinates are image pixels.</summary>
 internal sealed class RenderContext
@@ -105,27 +107,61 @@ internal sealed class ArrowAnnotation : Annotation
     }
 }
 
-internal sealed class RectAnnotation : Annotation
+/// <summary>An outline shape (rectangle, rounded rectangle, ellipse, triangle) or a straight line between the drag points.</summary>
+internal sealed class ShapeAnnotation : Annotation
 {
-    public Rect R { get; set; }
-    public override Rect Bounds => R;
-    public override void Move(Vector d) => R = Rect.Offset(R, d);
+    public ShapeKind Kind { get; set; }
+    public Point Start { get; set; }
+    public Point End { get; set; }
+
+    public override Rect Bounds => Normalize(Start, End);
+    public override void Move(Vector d) { Start += d; End += d; }
 
     public override bool HitTest(Point p)
     {
-        // Hollow shape: only the outline is grabbable, so you can still click things inside it.
-        var outer = Inflate(R, Size / 2 + 6);
-        var inner = Inflate(R, -(Size / 2 + 6));
-        return outer.Contains(p) && (inner.IsEmpty || !inner.Contains(p));
+        // Only the outline is grabbable, so you can still click things inside a frame.
+        return Outline().StrokeContains(Freeze(new Pen(Brushes.Black, Size + 12)), p);
     }
 
     public override void Render(DrawingContext dc, RenderContext rc)
     {
-        double radius = Math.Min(Size * 1.4, Math.Min(R.Width, R.Height) / 2);
-        var pen = Freeze(new Pen(Fill(), Size) { LineJoin = PenLineJoin.Round });
-        var shadow = Freeze(new Pen(ShadowBrush, Size) { LineJoin = PenLineJoin.Round });
-        dc.DrawRoundedRectangle(null, shadow, Rect.Offset(R, ShadowOffset), radius, radius);
-        dc.DrawRoundedRectangle(null, pen, R, radius, radius);
+        var outline = Outline();
+        var cap = Kind == ShapeKind.Line ? PenLineCap.Round : PenLineCap.Flat;
+        Pen PenOf(Brush b) => Freeze(new Pen(b, Size) { LineJoin = PenLineJoin.Round, StartLineCap = cap, EndLineCap = cap });
+        dc.PushTransform(new TranslateTransform(ShadowOffset.X, ShadowOffset.Y));
+        dc.DrawGeometry(null, PenOf(ShadowBrush), outline);
+        dc.Pop();
+        dc.DrawGeometry(null, PenOf(Fill()), outline);
+    }
+
+    private Geometry Outline()
+    {
+        var r = Bounds;
+        double side = Math.Min(r.Width, r.Height);
+        Geometry g = Kind switch
+        {
+            ShapeKind.Line => new LineGeometry(Start, End),
+            ShapeKind.Ellipse => new EllipseGeometry(r),
+            ShapeKind.Triangle => Triangle(r),
+            ShapeKind.Rounded => Rounded(r, Math.Min(side / 2, Math.Max(Size * 3, side * 0.22))),
+            _ => Rounded(r, Math.Min(Size * 1.4, side / 2)),
+        };
+        g.Freeze();
+        return g;
+    }
+
+    private static Geometry Rounded(Rect r, double radius) => new RectangleGeometry(r, radius, radius);
+
+    private static Geometry Triangle(Rect r)
+    {
+        var g = new StreamGeometry();
+        using (var ctx = g.Open())
+        {
+            ctx.BeginFigure(new Point(r.Left + r.Width / 2, r.Top), false, true);
+            ctx.LineTo(r.BottomRight, true, true);
+            ctx.LineTo(r.BottomLeft, true, true);
+        }
+        return g;
     }
 }
 

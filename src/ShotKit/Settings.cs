@@ -20,6 +20,9 @@ internal sealed class Settings
     public bool SmartRedact { get; set; } = true;
     public bool UiAutomationText { get; set; } = true;
 
+    /// <summary>Last shape picked in the editor's shape tool.</summary>
+    public ShapeKind Shape { get; set; } = ShapeKind.Rectangle;
+
     /// <summary>Folders used before, so history and retention still reach captures saved there.</summary>
     public System.Collections.Generic.List<string> PreviousFolders { get; set; } = new();
 

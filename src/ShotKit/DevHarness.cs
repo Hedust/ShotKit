@@ -49,7 +49,7 @@ internal static class DevHarness
         var editor = new EditorWindow(rec);
         var red = Color.FromRgb(0xFF, 0x3B, 0x30);
         editor.AddForPreview(new RedactAnnotation { R = new Rect(441, 188, 392, 28), Size = 5 });
-        editor.AddForPreview(new RectAnnotation { R = new Rect(304, 236, 360, 46), Color = red, Size = 5 });
+        editor.AddForPreview(new ShapeAnnotation { Start = new Point(304, 236), End = new Point(664, 282), Color = red, Size = 5 });
         editor.AddForPreview(new StepAnnotation { Center = new Point(304, 236), Number = 1, Color = red, Size = 5 });
         editor.AddForPreview(new HighlightAnnotation { R = new Rect(312, 300, 470, 34), Color = Color.FromRgb(0xFF, 0xCC, 0x00), Size = 5 });
         editor.AddForPreview(new StepAnnotation { Center = new Point(304, 300), Number = 2, Color = red, Size = 5 });
@@ -64,6 +64,14 @@ internal static class DevHarness
             var flat = AnnotationSurface.Export(sample, editor.ItemsForPreview, null);
             Storage.WritePng(flat, Path.Combine(dir, "export.png"));
             Storage.WritePng(Beauty.Apply(flat, Beauty.Presets[0]), Path.Combine(dir, "beauty.png"));
+
+            // Every shape once, as exported, plus the shape dropdown.
+            var kinds = Enum.GetValues<ShapeKind>();
+            var shapes = new System.Collections.Generic.List<Annotation>();
+            for (int i = 0; i < kinds.Length; i++)
+                shapes.Add(new ShapeAnnotation { Kind = kinds[i], Start = new Point(60 + i * 240, 590), End = new Point(250 + i * 240, 720), Color = red, Size = 5 });
+            Storage.WritePng(AnnotationSurface.Export(sample, shapes, null), Path.Combine(dir, "shapes.png"));
+            Snap(editor.OpenShapeMenuForPreview(), Path.Combine(dir, "shape-menu.png"), dark: true);
             editor.Close();
 
             // 2) Thumbnail, idle and hovered

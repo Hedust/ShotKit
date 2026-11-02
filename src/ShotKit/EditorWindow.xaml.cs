@@ -82,6 +82,7 @@ public partial class EditorWindow : Window
 
         BuildSwatches();
         WireToolbar();
+        BuildShapeMenu();
         SelectTool(Tool.Arrow);
         SelectSize(1);
         SelectColor(0);
@@ -160,12 +161,81 @@ public partial class EditorWindow : Window
         }
     }
 
+    private static readonly (ShapeKind Kind, string Label, string Icon)[] Shapes =
+    {
+        (ShapeKind.Rectangle, "Téglalap", "M3,4 H15 V14 H3 Z"),
+        (ShapeKind.Rounded, "Lekerekített téglalap", "M7,4 H11 A4,4 0 0 1 15,8 V10 A4,4 0 0 1 11,14 H7 A4,4 0 0 1 3,10 V8 A4,4 0 0 1 7,4 Z"),
+        (ShapeKind.Ellipse, "Ellipszis", "M9,3.5 A6.5,5.5 0 1 1 8.99,3.5 Z"),
+        (ShapeKind.Triangle, "Háromszög", "M9,3 L15.5,14.5 H2.5 Z"),
+        (ShapeKind.Line, "Egyenes vonal", "M3.5,14.5 L14.5,3.5"),
+    };
+
+    private ShapeKind _shape = ShapeKind.Rectangle;
+    private readonly List<RadioButton> _shapeRows = new();
+    private bool _shapeWasActive;
+    private DateTime _shapePopupClosedAt;
+
+    private void BuildShapeMenu()
+    {
+        foreach (var (kind, label, icon) in Shapes)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(new System.Windows.Shapes.Path { Style = (Style)FindResource("IconStroke"), Data = Geometry.Parse(icon) });
+            row.Children.Add(new TextBlock { Text = label, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            if (kind == ShapeKind.Line)
+                row.Children.Add(new TextBlock { Text = "L", Margin = new Thickness(16, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = (Brush)FindResource("TextMuted") });
+            var rb = new RadioButton { Style = (Style)FindResource("MenuRadio"), GroupName = "shape", Content = row };
+            rb.Click += (_, _) =>
+            {
+                SetShape(kind);
+                SelectTool(Tool.Shape);
+                ShapePopup.IsOpen = false;
+            };
+            _shapeRows.Add(rb);
+            ShapeList.Children.Add(rb);
+        }
+
+        // The chevron opens the list; so does clicking the shape button while the tool is already active.
+        ShapeMenuBtn.Click += (_, _) => ToggleShapeMenu();
+        ToolShape.PreviewMouseLeftButtonDown += (_, _) => _shapeWasActive = _tool == Tool.Shape;
+        ToolShape.Click += (_, _) => { if (_shapeWasActive) ToggleShapeMenu(); };
+        ShapePopup.Closed += (_, _) => _shapePopupClosedAt = DateTime.UtcNow;
+        SetShape(Enum.IsDefined(Settings.Current.Shape) ? Settings.Current.Shape : ShapeKind.Rectangle, remember: false);
+    }
+
+    private void ToggleShapeMenu()
+    {
+        // StaysOpen=False closes the popup on this very click; do not reopen it right away.
+        if (DateTime.UtcNow - _shapePopupClosedAt < TimeSpan.FromMilliseconds(250)) return;
+        ShapePopup.IsOpen = !ShapePopup.IsOpen;
+    }
+
+    private void SetShape(ShapeKind kind, bool remember = true)
+    {
+        _shape = kind;
+        int i = Array.FindIndex(Shapes, s => s.Kind == kind);
+        ShapeIcon.Data = Geometry.Parse(Shapes[i].Icon);
+        _shapeRows[i].IsChecked = true;
+        if (Surface.Selected is ShapeAnnotation sel && sel.Kind != kind)
+        {
+            PushUndo();
+            sel.Kind = kind;
+            Changed();
+        }
+        if (remember && Settings.Current.Shape != kind)
+        {
+            Settings.Current.Shape = kind;
+            System.Threading.Tasks.Task.Run(Settings.Current.Save);
+        }
+    }
+
     private void WireToolbar()
     {
         void Bind(RadioButton rb, Tool t) => rb.Checked += (_, _) => SetTool(t);
         Bind(ToolSelect, Tool.Select);
         Bind(ToolArrow, Tool.Arrow);
-        Bind(ToolRect, Tool.Rect);
+        Bind(ToolShape, Tool.Shape);
         Bind(ToolHighlight, Tool.Highlight);
         Bind(ToolStep, Tool.Step);
         Bind(ToolText, Tool.Text);
@@ -181,7 +251,7 @@ public partial class EditorWindow : Window
     {
         Tool.Select => ToolSelect,
         Tool.Arrow => ToolArrow,
-        Tool.Rect => ToolRect,
+        Tool.Shape => ToolShape,
         Tool.Highlight => ToolHighlight,
         Tool.Step => ToolStep,
         Tool.Text => ToolText,
@@ -397,7 +467,7 @@ public partial class EditorWindow : Window
     private Annotation Create(Tool t, Point p) => t switch
     {
         Tool.Arrow => new ArrowAnnotation { Start = p, End = p, Color = _color, Size = CurrentSize },
-        Tool.Rect => new RectAnnotation { R = new Rect(p, p), Color = _color, Size = CurrentSize },
+        Tool.Shape => new ShapeAnnotation { Kind = _shape, Start = p, End = p, Color = _color, Size = CurrentSize },
         Tool.Highlight => new HighlightAnnotation { R = new Rect(p, p), Color = _color, Size = CurrentSize },
         Tool.Redact => new RedactAnnotation { R = new Rect(p, p), Color = _color, Size = CurrentSize },
         _ => new PixelateAnnotation { R = new Rect(p, p), Color = _color, Size = CurrentSize },
@@ -410,8 +480,8 @@ public partial class EditorWindow : Window
             case ArrowAnnotation arrow:
                 arrow.End = shift ? SnapAngle(start, p) : p;
                 break;
-            case RectAnnotation r:
-                r.R = new Rect(start, shift ? Square(start, p) : p);
+            case ShapeAnnotation s:
+                s.End = !shift ? p : s.Kind == ShapeKind.Line ? SnapAngle(start, p) : Square(start, p);
                 break;
             case HighlightAnnotation h:
                 h.R = new Rect(start, p);
@@ -428,6 +498,7 @@ public partial class EditorWindow : Window
     private static bool IsMeaningful(Annotation a) => a switch
     {
         ArrowAnnotation arrow => (arrow.End - arrow.Start).Length >= 6,
+        ShapeAnnotation { Kind: ShapeKind.Line } line => (line.End - line.Start).Length >= 6,
         _ => a.Bounds.Width >= 3 && a.Bounds.Height >= 3,
     };
 
@@ -548,7 +619,12 @@ public partial class EditorWindow : Window
         {
             case Key.V: SelectTool(Tool.Select); break;
             case Key.A: SelectTool(Tool.Arrow); break;
-            case Key.R: SelectTool(Tool.Rect); break;
+            case Key.R:
+                // R picks the shape tool; pressed again it steps to the next shape.
+                if (_tool == Tool.Shape) SetShape((ShapeKind)(((int)_shape + 1) % Shapes.Length));
+                SelectTool(Tool.Shape);
+                break;
+            case Key.L: SetShape(ShapeKind.Line); SelectTool(Tool.Shape); break;
             case Key.H: SelectTool(Tool.Highlight); break;
             case Key.N: SelectTool(Tool.Step); break;
             case Key.T: SelectTool(Tool.Text); break;
@@ -841,5 +917,14 @@ public partial class EditorWindow : Window
     {
         _items.Add(a);
         Changed();
+    }
+
+    /// <summary>Opens the shape dropdown and returns its content for a snapshot.</summary>
+    internal FrameworkElement OpenShapeMenuForPreview()
+    {
+        SelectTool(Tool.Shape);
+        ShapePopup.IsOpen = true;
+        ShapePopup.Child.UpdateLayout();
+        return (FrameworkElement)ShapePopup.Child;
     }
 }
