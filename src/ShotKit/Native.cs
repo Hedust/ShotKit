@@ -183,22 +183,101 @@ internal static class Native
     [DllImport("user32.dll")]
     public static extern bool DestroyIcon(IntPtr hIcon);
 
-    [DllImport("kernel32.dll")]
-    private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetProcessWorkingSetSizeEx(IntPtr process, IntPtr min, IntPtr max, uint flags);
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
 
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool LookupPrivilegeValue(string? system, string name, out long luid);
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct TOKEN_PRIVILEGES
+    {
+        public uint Count;
+        public long Luid;
+        public uint Attributes;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TOKEN_PRIVILEGES state, uint length, IntPtr previous, IntPtr returnLength);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_MEMORY_COUNTERS
+    {
+        public uint cb, PageFaultCount;
+        public IntPtr PeakWorkingSetSize, WorkingSetSize, QuotaPeakPagedPoolUsage, QuotaPagedPoolUsage,
+            QuotaPeakNonPagedPoolUsage, QuotaNonPagedPoolUsage, PagefileUsage, PeakPagefileUsage;
+    }
+
+    [DllImport("psapi.dll")]
+    private static extern bool GetProcessMemoryInfo(IntPtr process, out PROCESS_MEMORY_COUNTERS counters, uint size);
+
+    private const uint QUOTA_LIMITS_HARDWS_MIN_ENABLE = 0x1, QUOTA_LIMITS_HARDWS_MAX_DISABLE = 0x8;
+    private const long MinResident = 48L << 20, MaxResident = 128L << 20;
+    private static bool _residentFailed;
+    private static long _resident;
+
+    private static PROCESS_MEMORY_COUNTERS MemoryCounters() =>
+        GetProcessMemoryInfo(GetCurrentProcess(), out var c, (uint)Marshal.SizeOf<PROCESS_MEMORY_COUNTERS>()) ? c : default;
+
+    /// <summary>Page faults so far (soft and hard); a jump during a capture means memory came back from disk.</summary>
+    public static long PageFaults() => MemoryCounters().PageFaultCount;
+
     /// <summary>
-    /// Releases the big frozen-desktop bitmaps and hands idle pages back to Windows,
-    /// so the tray app stays small between captures.
+    /// Releases the big frozen-desktop bitmaps, then keeps the rest resident. Emptying the working set
+    /// (as earlier versions did) let Windows page the capture path out, and the next PrtScn after a few
+    /// idle minutes waited 0.3-2.7 s for it to come back from disk.
     /// </summary>
     public static void TrimMemory()
     {
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
         GC.WaitForPendingFinalizers();
         GC.Collect();
-        SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
+        KeepResident();
+    }
+
+    /// <summary>Asks Windows not to trim the working set below its current size (48-128 MB), even under memory pressure.</summary>
+    private static void KeepResident()
+    {
+        if (_residentFailed) return;
+        long min = Math.Clamp((long)MemoryCounters().WorkingSetSize, MinResident, MaxResident);
+        if (Math.Abs(min - _resident) < (8L << 20)) return;
+        if (!EnableWorkingSetPrivilege() ||
+            !SetProcessWorkingSetSizeEx(GetCurrentProcess(), (IntPtr)min, (IntPtr)(1L << 30),
+                QUOTA_LIMITS_HARDWS_MIN_ENABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE))
+        {
+            _residentFailed = true;
+            Log.Write("memory: cannot keep the working set resident, error " + Marshal.GetLastWin32Error());
+            return;
+        }
+        _resident = min;
+        Log.Write($"memory: keeping {min >> 20} MB resident");
+    }
+
+    /// <summary>SeIncreaseWorkingSetPrivilege is granted to every user but disabled in the token by default.</summary>
+    private static bool EnableWorkingSetPrivilege()
+    {
+        const uint TOKEN_ADJUST_PRIVILEGES = 0x20, TOKEN_QUERY = 0x8, SE_PRIVILEGE_ENABLED = 0x2;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out var token)) return false;
+        try
+        {
+            if (!LookupPrivilegeValue(null, "SeIncreaseWorkingSetPrivilege", out long luid)) return false;
+            var tp = new TOKEN_PRIVILEGES { Count = 1, Luid = luid, Attributes = SE_PRIVILEGE_ENABLED };
+            return AdjustTokenPrivileges(token, false, ref tp, (uint)Marshal.SizeOf<TOKEN_PRIVILEGES>(), IntPtr.Zero, IntPtr.Zero)
+                && Marshal.GetLastWin32Error() == 0; // ERROR_NOT_ALL_ASSIGNED comes back with success
+        }
+        finally
+        {
+            CloseHandle(token);
+        }
     }
 
     public static void UseDarkTitleBar(IntPtr hwnd)

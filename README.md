@@ -75,6 +75,6 @@ Felépítés (`src/ShotKit`):
 | `Settings.cs`, `SettingsWindow.xaml(.cs)` | Beállítások (helyi JSON), mappa-ellenőrzés, automatikus törlés |
 | `Beauty.cs`, `PinWindow.cs` | Szép háttér, kitűzés |
 | `Storage.cs`, `ClipboardService.cs` | Helyi mentés, előzményekből kizárt vágólap |
-| `App.xaml.cs`, `TrayIcon.cs`, `HotkeyService.cs` | Tálca, gyorsbillentyűk, bemelegítés, memória-visszaadás |
+| `App.xaml.cs`, `TrayIcon.cs`, `HotkeyService.cs` | Tálca, gyorsbillentyűk, bemelegítés, memóriakezelés |
 
-Teljesítmény-trükkök: egyetlen BitBlt a teljes virtuális asztalra; az első fotó előtt egyszer, láthatatlanul lefut a teljes útvonal (JIT + WPF első ablak), így az első PrtScn is ~130 ms; fotó után a nagy bitmapek felszabadulnak, és a munkakészlet visszakerül a rendszerhez (tétlenül ~10 MB).
+Teljesítmény-trükkök: egyetlen BitBlt a teljes virtuális asztalra; az első fotó előtt egyszer, láthatatlanul lefut a teljes útvonal (JIT + WPF első ablak), így az első PrtScn is ~130 ms; fotó után a nagy bitmapek felszabadulnak, a többit (legfeljebb 128 MB) viszont a Windows a memóriában tartja, így a tétlenség utáni első PrtScn sem várja meg, hogy a program visszajöjjön a lemezről.

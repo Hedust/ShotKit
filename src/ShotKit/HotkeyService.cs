@@ -115,6 +115,7 @@ internal sealed class HotkeyService : IDisposable
                     return Native.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
                 _printScreenHeld = true;
                 HookHits++;
+                if (!ctrl && !shift) CaptureSession.PressedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                 _dispatcher.BeginInvoke(() => (ctrl ? CaptureRepeat : shift ? CaptureDelayed : Capture)?.Invoke());
                 return (IntPtr)1;
             }
@@ -137,7 +138,11 @@ internal sealed class HotkeyService : IDisposable
             if (id == IdDelayed) CaptureDelayed?.Invoke();
             else if (id == IdRepeat) CaptureRepeat?.Invoke();
             else if (id == IdText) CaptureText?.Invoke();
-            else Capture?.Invoke();
+            else
+            {
+                CaptureSession.PressedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                Capture?.Invoke();
+            }
             handled = true;
         }
         return IntPtr.Zero;

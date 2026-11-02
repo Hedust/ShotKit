@@ -33,6 +33,9 @@ internal sealed class CaptureSession
 
     internal static CaptureSession? Active => _active;
     internal static Stopwatch Clock { get; } = new();
+
+    /// <summary>Stopwatch timestamp of the PrtScn key-down seen by the keyboard hook (0 = not from the hook).</summary>
+    internal static long PressedAt;
     internal OverlayWindow? PrimaryOverlay => _overlays.Find(o => o.IsPrimary);
 
     /// <summary>Self-test hook: completes the session as if the user dragged <paramref name="region"/>.</summary>
@@ -48,6 +51,9 @@ internal sealed class CaptureSession
         if (_active != null) return;
         var sw = Stopwatch.StartNew();
         Clock.Restart();
+        long faults = Native.PageFaults();
+        long pressed = System.Threading.Interlocked.Exchange(ref PressedAt, 0);
+        string keyDelay = pressed == 0 ? "" : $"key to start {Stopwatch.GetElapsedTime(pressed).TotalMilliseconds:0} ms, ";
 
         var monitors = ScreenCapture.GetMonitors();
         var (desktop, virt) = ScreenCapture.CaptureVirtualScreen();
@@ -85,7 +91,8 @@ internal sealed class CaptureSession
         }
 
         foreach (var o in session._overlays) o.Show();
-        Log.Write($"capture: blit {blitMs} ms, overlays visible {sw.ElapsedMilliseconds} ms, {monitors.Count} monitor(s)");
+        Log.Write($"capture: {keyDelay}blit {blitMs} ms, overlays visible {sw.ElapsedMilliseconds} ms, " +
+                  $"{Native.PageFaults() - faults} page faults, {monitors.Count} monitor(s)");
     }
 
     public void Finish(OverlayWindow source, Int32Rect regionPx, bool isWindow = false)

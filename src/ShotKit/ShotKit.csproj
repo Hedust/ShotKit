@@ -16,7 +16,7 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <TieredPGO>true</TieredPGO>
-    <Version>0.2.2</Version>
+    <Version>0.2.3</Version>
     <Product>ShotKit</Product>
     <NoWarn>$(NoWarn);WFAC010</NoWarn>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
