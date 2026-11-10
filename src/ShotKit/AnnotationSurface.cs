@@ -19,8 +19,7 @@ internal sealed class AnnotationSurface : FrameworkElement
     private static readonly Brush CropShade = Frozen(new SolidColorBrush(Color.FromArgb(0xB0, 0x0B, 0x0B, 0x0C)));
     private static readonly Pen SelectionPen = FrozenPen(new Pen(new SolidColorBrush(Color.FromRgb(0x0A, 0x84, 0xFF)), 1.5) { DashStyle = new DashStyle(new double[] { 4, 3 }, 0) });
     private static readonly Brush SuggestionColor = Frozen(new SolidColorBrush(Color.FromRgb(0xFF, 0x9F, 0x0A)));
-    private static readonly Brush ChosenFill = Frozen(new SolidColorBrush(Color.FromArgb(0xD8, 0x0B, 0x0B, 0x0C)));
-    private static readonly Brush SkippedFill = Frozen(new SolidColorBrush(Color.FromArgb(0x24, 0xFF, 0x9F, 0x0A)));
+    private static readonly Brush ChosenFill = Frozen(new SolidColorBrush(Color.FromArgb(0x4C, 0xFF, 0x9F, 0x0A)));
     private static readonly Pen CropPen = FrozenPen(new Pen(Brushes.White, 1.5));
 
     private BitmapSource? _image;
@@ -64,9 +63,12 @@ internal sealed class AnnotationSurface : FrameworkElement
 
         foreach (var sug in Suggestions)
         {
-            var pen = new Pen(SuggestionColor, 1.5 / ViewScale) { DashStyle = new DashStyle(new double[] { 4, 3 }, 0) };
+            // A suggestion is not exported, so it must not look covered: the text stays readable under a tint
+            // (chosen) or a dashed frame (skipped) until the user turns it into a real box.
+            var pen = new Pen(SuggestionColor, (sug.Chosen ? 2 : 1.5) / ViewScale);
+            if (!sug.Chosen) pen.DashStyle = new DashStyle(new double[] { 4, 3 }, 0);
             pen.Freeze();
-            dc.DrawRectangle(sug.Chosen ? ChosenFill : SkippedFill, pen, sug.Box);
+            dc.DrawRectangle(sug.Chosen ? ChosenFill : null, pen, sug.Box);
         }
 
         if (Selected != null)

@@ -48,6 +48,8 @@ public partial class ThumbnailWindow : Window
             var hwnd = new WindowInteropHelper(this).Handle;
             int ex = Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE);
             Native.SetWindowLong(hwnd, Native.GWL_EXSTYLE, ex | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW);
+            // The preview of the last capture must not end up in the next one.
+            Native.SetWindowDisplayAffinity(hwnd, Native.WDA_EXCLUDEFROMCAPTURE);
         };
 
         Root.MouseEnter += (_, _) => { _timer.Stop(); Fade(HoverLayer, 1, 120); };
@@ -96,7 +98,13 @@ public partial class ThumbnailWindow : Window
     private void RedactAndCopy()
     {
         var items = new List<Annotation>();
-        foreach (var f in _findings) items.Add(new RedactAnnotation { R = f.Box });
+        var boxes = new List<Rect>();
+        foreach (var f in _findings)
+        {
+            items.Add(new RedactAnnotation { R = f.Box });
+            boxes.Add(f.Box);
+        }
+        _record.Redactions = boxes; // the editor starts from the raw capture and must keep these
         var bmp = AnnotationSurface.Export(_record.LoadBitmap(), items, null);
         ClipboardService.CopyImage(bmp);
         _record.Edited = bmp;
@@ -247,7 +255,8 @@ internal static class ThumbnailManager
         var w = new ThumbnailWindow(record, monitor);
         w.Closed += (_, _) => { Open.Remove(w); Relayout(); };
         Open.Insert(0, w);
-        while (Open.Count > MaxVisible) Open[^1].Dismiss();
+        // Dismiss only starts the fade; the window leaves Open when it has closed, so never wait for that here.
+        for (int i = MaxVisible; i < Open.Count; i++) Open[i].Dismiss();
         w.Present();
         Relayout();
         return w;

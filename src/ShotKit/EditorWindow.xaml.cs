@@ -76,6 +76,12 @@ public partial class EditorWindow : Window
         _image = record.LoadBitmap();
         _uiScale = Math.Max(1, record.Scale);
         Surface.Image = _image;
+        // Boxes applied from the thumbnail stay applied: this window starts from the raw capture again.
+        if (record.Redactions != null)
+        {
+            foreach (var r in record.Redactions) _items.Add(new RedactAnnotation { R = r, Size = CurrentSize });
+            Surface.Items = _items;
+        }
         Icon = AppIcon.ImageSource;
         Title = $"ShotKit — {_image.PixelWidth} × {_image.PixelHeight}";
         SizeInfo.Text = $"{_image.PixelWidth} × {_image.PixelHeight} px";
@@ -103,7 +109,7 @@ public partial class EditorWindow : Window
         CopyBtn.Click += (_, _) => Copy();
         SaveAsBtn.Click += (_, _) => SaveAs();
         FolderBtn.Click += (_, _) => RevealInFolder();
-        PinBtn.Click += (_, _) => PinWindow.Open(Export());
+        PinBtn.Click += (_, _) => Pin();
         AutoRedactBtn.Click += (_, _) => AutoRedact();
         CopyTextBtn.Click += (_, _) => CopyText();
         BeautyBtn.Click += (_, _) => CycleBeauty();
@@ -631,7 +637,7 @@ public partial class EditorWindow : Window
             case Key.B: SelectTool(Tool.Redact); break;
             case Key.U: SelectTool(Tool.Pixelate); break;
             case Key.C: SelectTool(Tool.Crop); break;
-            case Key.P: PinWindow.Open(Export()); break;
+            case Key.P: Pin(); break;
             case Key.K: AutoRedact(); break;
             case Key.G: CycleBeauty(); break;
             case >= Key.D1 and <= Key.D8: SelectColor(key - Key.D1); break;
@@ -790,22 +796,53 @@ public partial class EditorWindow : Window
                 total = findings.Count;
             }
             ClearSuggestions();
-            var fresh = boxes.Where(r => !_items.OfType<RedactAnnotation>().Any(a => a.R.Contains(r))).ToList();
-            if (fresh.Count == 0)
-            {
-                ShowToast(total == 0 ? "Nem találtam titkot — azért nézd át szemmel" : "Nincs több kitakarnivaló");
-                return;
-            }
-            PushUndo();
-            foreach (var r in fresh) _items.Add(new RedactAnnotation { R = r, Size = CurrentSize });
-            _redactedOnce = true;
-            Changed();
-            ShowToast($"{fresh.Count} terület kitakarva · Ctrl+Z visszavonja");
+            int covered = Cover(boxes);
+            ShowToast(covered > 0 ? $"{covered} terület kitakarva · Ctrl+Z visszavonja"
+                : total == 0 ? "Nem találtam titkot — azért nézd át szemmel" : "Nincs több kitakarnivaló");
         }
         finally
         {
             AutoRedactBtn.IsEnabled = true;
         }
+    }
+
+    /// <summary>Adds solid boxes over the areas not covered yet (one undo step); returns how many were added.</summary>
+    private int Cover(List<Rect> boxes)
+    {
+        var fresh = boxes.Where(r => !_items.OfType<RedactAnnotation>().Any(a => a.R.Contains(r))).ToList();
+        if (fresh.Count == 0) return 0;
+        PushUndo();
+        foreach (var r in fresh) _items.Add(new RedactAnnotation { R = r, Size = CurrentSize });
+        _redactedOnce = true;
+        Changed();
+        return fresh.Count;
+    }
+
+    private bool _exportUncovered;
+
+    /// <summary>
+    /// Suggested boxes are a preview only and never part of the exported image. Before the image leaves the
+    /// editor, the user decides what happens to the ones still chosen (asked once per window).
+    /// False = the user cancelled the export.
+    /// </summary>
+    private bool ConfirmPendingSecrets()
+    {
+        CommitText();
+        var chosen = Surface.Suggestions.Where(sg => sg.Chosen).Select(sg => sg.Box).ToList();
+        if (chosen.Count == 0 || _exportUncovered) return true;
+        var answer = MessageBox.Show(this,
+            $"{chosen.Count} lehetséges titok még nincs kitakarva: a narancs keret csak javaslat, a képbe nem kerül bele.\n\n" +
+            "Igen: kitakarom, és úgy megy tovább a kép.\nNem: így megy tovább, kitakarás nélkül.",
+            "Kitakaratlan titkok", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.Yes);
+        if (answer == MessageBoxResult.Yes)
+        {
+            ClearSuggestions();
+            Cover(chosen);
+            return true;
+        }
+        if (answer != MessageBoxResult.No) return false;
+        _exportUncovered = true;
+        return true;
     }
 
     private async void CopyText()
@@ -841,8 +878,15 @@ public partial class EditorWindow : Window
         return _beauty >= 0 ? Beauty.Apply(flat, Beauty.Presets[_beauty]) : flat;
     }
 
+    private void Pin()
+    {
+        if (!ConfirmPendingSecrets()) return;
+        PinWindow.Open(Export());
+    }
+
     private void Copy()
     {
+        if (!ConfirmPendingSecrets()) return;
         var bmp = Export();
         if (ClipboardService.CopyImage(bmp))
             ShowToast("Másolva a vágólapra");
@@ -851,6 +895,7 @@ public partial class EditorWindow : Window
 
     private void Save()
     {
+        if (!ConfirmPendingSecrets()) return;
         var bmp = Export();
         PersistEdited(bmp);
         ShowToast("Mentve a Shots mappába");
@@ -858,6 +903,7 @@ public partial class EditorWindow : Window
 
     private void SaveAs()
     {
+        if (!ConfirmPendingSecrets()) return;
         var bmp = Export();
         var dlg = new Microsoft.Win32.SaveFileDialog
         {
@@ -877,12 +923,15 @@ public partial class EditorWindow : Window
         _record.Edited = bmp;
         _dirty = false;
         string path = _record.EditedPath;
-        Task.Run(() =>
+        // One write at a time, in order: two saves in quick succession must not fight over the .tmp file.
+        _saving = _saving.ContinueWith(_ =>
         {
             try { Storage.WritePng(bmp, path); }
             catch (Exception ex) { Log.Write("edited save failed: " + ex.Message); }
-        });
+        }, TaskScheduler.Default);
     }
+
+    private Task _saving = Task.CompletedTask;
 
     private void RevealInFolder()
     {
@@ -906,6 +955,8 @@ public partial class EditorWindow : Window
         CommitText();
         if (_dirty && (_items.Count > 0 || _crop != null || _beauty >= 0))
             PersistEdited(Export());
+        // The write runs on a background thread, which dies with the process when the app is quitting.
+        _saving.Wait();
         base.OnClosing(e);
     }
 

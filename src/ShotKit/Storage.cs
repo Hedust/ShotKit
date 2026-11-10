@@ -29,6 +29,9 @@ internal sealed class CaptureRecord
     /// <summary>Latest edited export (set by the editor), if any.</summary>
     public BitmapSource? Edited { get; set; }
 
+    /// <summary>Boxes already applied from the thumbnail ("Kitakarás + másolás"), in raw-image coordinates.</summary>
+    public List<System.Windows.Rect>? Redactions { get; set; }
+
     /// <summary>Background secret detection for this capture (raw-image coordinates).</summary>
     public Task<List<Finding>>? FindingsTask { get; set; }
 

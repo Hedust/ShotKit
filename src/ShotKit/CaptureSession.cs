@@ -65,32 +65,44 @@ internal sealed class CaptureSession
         _active = session;
         var desktopRect = new Int32Rect(0, 0, desktop.PixelWidth, desktop.PixelHeight);
 
-        foreach (var m in monitors)
+        try
         {
-            var local = ScreenCapture.Intersect(
-                new Int32Rect(m.Bounds.X - virt.X, m.Bounds.Y - virt.Y, m.Bounds.Width, m.Bounds.Height), desktopRect);
-            if (local == null) continue;
+            foreach (var m in monitors)
+            {
+                var local = ScreenCapture.Intersect(
+                    new Int32Rect(m.Bounds.X - virt.X, m.Bounds.Y - virt.Y, m.Bounds.Width, m.Bounds.Height), desktopRect);
+                if (local == null) continue;
 
-            var frozen = new CroppedBitmap(desktop, local.Value);
-            frozen.Freeze();
+                var frozen = new CroppedBitmap(desktop, local.Value);
+                frozen.Freeze();
 
-            var winRects = windows
-                .Select(w => ScreenCapture.Intersect(w.Bounds, m.Bounds))
-                .Where(r => r != null)
-                .Select(r => new Int32Rect(r!.Value.X - m.Bounds.X, r.Value.Y - m.Bounds.Y, r.Value.Width, r.Value.Height))
-                .ToList();
+                var winRects = windows
+                    .Select(w => ScreenCapture.Intersect(w.Bounds, m.Bounds))
+                    .Where(r => r != null)
+                    .Select(r => new Int32Rect(r!.Value.X - m.Bounds.X, r.Value.Y - m.Bounds.Y, r.Value.Width, r.Value.Height))
+                    .ToList();
 
-            session._overlays.Add(new OverlayWindow(session, m, frozen, winRects, ReferenceEquals(m, cursorMonitor)));
+                session._overlays.Add(new OverlayWindow(session, m, frozen, winRects, ReferenceEquals(m, cursorMonitor)));
+            }
+
+            if (session._overlays.Count == 0)
+            {
+                _active = null;
+                done(null);
+                return;
+            }
+
+            foreach (var o in session._overlays) o.Show();
         }
-
-        if (session._overlays.Count == 0)
+        catch (Exception ex)
         {
-            _active = null;
+            // A session that stays "active" would block every later capture until the app restarts.
+            Log.Write("capture: cannot show the overlay: " + ex);
+            session._finished = true;
+            session.CloseAll();
             done(null);
             return;
         }
-
-        foreach (var o in session._overlays) o.Show();
         Log.Write($"capture: {keyDelay}blit {blitMs} ms, overlays visible {sw.ElapsedMilliseconds} ms, " +
                   $"{Native.PageFaults() - faults} page faults, {monitors.Count} monitor(s)");
     }
@@ -101,10 +113,22 @@ internal sealed class CaptureSession
         _finished = true;
         var m = source.Monitor;
         var screen = new Int32Rect(m.Bounds.X + regionPx.X, m.Bounds.Y + regionPx.Y, regionPx.Width, regionPx.Height);
-        var window = isWindow ? _windows.Find(w => w.Bounds.Equals(screen)) : null;
-        var result = Build(ScreenCapture.Crop(source.Bitmap, regionPx), m, screen, window) with { UiaFindings = _uia };
-        CloseAll();
-        if (_remember) Remember(screen, isWindow);
+        CaptureResult? result = null;
+        try
+        {
+            var window = isWindow ? _windows.Find(w => w.Bounds.Equals(screen)) : null;
+            result = Build(ScreenCapture.Crop(source.Bitmap, regionPx), m, screen, window) with { UiaFindings = _uia };
+        }
+        catch (Exception ex)
+        {
+            Log.Write("capture: cannot build the image: " + ex);
+        }
+        finally
+        {
+            // Whatever happened, the full-screen overlays must go: Esc can no longer cancel a finished session.
+            CloseAll();
+        }
+        if (result != null && _remember) Remember(screen, isWindow);
         _done(result);
     }
 

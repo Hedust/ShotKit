@@ -160,7 +160,8 @@ internal static class DevHarness
 
             After(600, () =>
             {
-                // Grab the real composited desktop corner to see the thumbnail as the user does.
+                // Grab the real composited desktop corner where the thumbnail sits: like any later capture,
+                // this image must NOT show it (the thumbnail is excluded from screen capture).
                 var monitors = ScreenCapture.GetMonitors();
                 var m = result.Monitor;
                 var (desk, virt) = ScreenCapture.CaptureVirtualScreen();

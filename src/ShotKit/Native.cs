@@ -121,6 +121,12 @@ internal static class Native
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr h);
 
+    /// <summary>Windows 10 2004+; on older systems the call fails and the window is captured as before.</summary>
+    [DllImport("user32.dll")]
+    public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
+
+    public const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
+
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     [DllImport("user32.dll")]
