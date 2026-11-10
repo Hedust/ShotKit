@@ -50,7 +50,9 @@ public partial class EditorWindow : Window
     // Pointer interaction state
     private Point _down, _last;
     private Annotation? _drawing;
-    private bool _moving, _cropping;
+    private bool _moving, _moved, _cropping;
+    private TextAnnotation? _editing; // label whose text box is open; off the canvas meanwhile
+    private int _editingIndex;
     private TextBox? _textBox;
     private Point _textOrigin;
 
@@ -368,8 +370,8 @@ public partial class EditorWindow : Window
                 Surface.Selected = HitTest(p);
                 if (Surface.Selected != null)
                 {
-                    PushUndo();
                     _moving = true;
+                    _moved = false;
                     Surface.CaptureMouse();
                 }
                 Surface.InvalidateVisual();
@@ -408,6 +410,10 @@ public partial class EditorWindow : Window
 
         if (_moving && Surface.Selected != null)
         {
+            if (p == _last) return;
+            // The undo step is taken on the first real move: a plain click must not wipe the redo history.
+            if (!_moved) PushUndo();
+            _moved = true;
             Surface.Selected.Move(p - _last);
             _last = p;
             _dirty = true;
@@ -431,8 +437,6 @@ public partial class EditorWindow : Window
         if (_moving)
         {
             _moving = false;
-            if (_last == _down) _undo.Pop(); // a click, not a move
-            UpdateUndoButtons();
         }
         else if (_cropping)
         {
@@ -564,12 +568,27 @@ public partial class EditorWindow : Window
 
     private void EditExistingText(TextAnnotation ta)
     {
-        PushUndo();
+        _editing = ta;
+        _editingIndex = _items.IndexOf(ta);
         _items.Remove(ta);
-        _color = ta.Color;
         Surface.Selected = null;
+        // The toolbar takes over the label's own color and size, so finishing the edit keeps them.
+        int color = Array.FindIndex(Palette, c => c.Color == ta.Color);
+        if (color >= 0) SelectColor(color); else _color = ta.Color;
+        int size = Array.FindIndex(Sizes, s => Math.Abs(s * _uiScale - ta.Size) < 0.01);
+        if (size >= 0) SelectSize(size);
         Surface.InvalidateVisual();
         StartText(ta.Origin, ta.Text);
+    }
+
+    /// <summary>Puts the label being edited back where it was; returns its index, or the end of the list for a new label.</summary>
+    private int RestoreEditedLabel()
+    {
+        if (_editing is not { } original) return _items.Count;
+        _editing = null;
+        int at = Math.Min(_editingIndex, _items.Count);
+        _items.Insert(at, original);
+        return at;
     }
 
     private void CommitText()
@@ -579,20 +598,29 @@ public partial class EditorWindow : Window
         _textBox = null;
         string text = box.Text.TrimEnd();
         TextLayer.Children.Remove(box);
-        if (text.Length > 0)
+        var original = _editing;
+        int at = RestoreEditedLabel(); // the undo step below must show the label as it was
+        bool same = original != null && original.Text == text && original.Color == _color && Math.Abs(original.Size - CurrentSize) < 0.01;
+        if (!same && (text.Length > 0 || original != null))
         {
             PushUndo();
-            _items.Add(new TextAnnotation { Origin = _textOrigin, Text = text, Color = _color, Size = CurrentSize });
+            if (original != null) _items.RemoveAt(at);
+            if (text.Length > 0)
+                _items.Insert(at, new TextAnnotation { Origin = _textOrigin, Text = text, Color = _color, Size = CurrentSize });
             Changed();
         }
+        Surface.InvalidateVisual();
         Keyboard.Focus(this);
     }
 
     private void CancelText()
     {
         if (_textBox == null) return;
-        TextLayer.Children.Remove(_textBox);
+        var box = _textBox;
         _textBox = null;
+        TextLayer.Children.Remove(box);
+        RestoreEditedLabel();
+        Surface.InvalidateVisual();
         Keyboard.Focus(this);
     }
 
@@ -913,7 +941,16 @@ public partial class EditorWindow : Window
             InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
         };
         if (dlg.ShowDialog(this) != true) return;
-        Storage.WritePng(bmp, dlg.FileName);
+        try
+        {
+            Storage.WritePng(bmp, dlg.FileName);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("save as failed: " + ex.Message);
+            MessageBox.Show(this, $"Nem sikerült ide menteni:\n{dlg.FileName}\n\n{ex.Message}", "Mentés", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
         PersistEdited(bmp);
         ShowToast("Mentve");
     }

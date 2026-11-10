@@ -251,13 +251,20 @@ internal static class DevHarness
         Native.keybd_event((byte)Native.VK_SNAPSHOT, 0x37, 0x1, UIntPtr.Zero);
         Native.keybd_event((byte)Native.VK_SNAPSHOT, 0x37, 0x1 | Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
         Native.keybd_event((byte)Native.VK_CONTROL, 0x1D, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+        // Ctrl + left Alt + S = the fallback capture key. (AltGr+S must pass through, but injecting it would type into the focused app.)
+        Native.keybd_event((byte)Native.VK_CONTROL, 0x1D, 0, UIntPtr.Zero);
+        Native.keybd_event((byte)Native.VK_LMENU, 0x38, 0, UIntPtr.Zero);
+        Native.keybd_event(0x53, 0x1F, 0, UIntPtr.Zero);
+        Native.keybd_event(0x53, 0x1F, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+        Native.keybd_event((byte)Native.VK_LMENU, 0x38, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+        Native.keybd_event((byte)Native.VK_CONTROL, 0x1D, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
         var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         t.Tick += (_, _) =>
         {
             t.Stop();
             Check(status.Hook, "hook installs");
             Check(svc.HookHits == 2, $"hook takes PrtScn and Ctrl+PrtScn once each, key-ups swallowed (hits={svc.HookHits})");
-            Check(captures == 1, $"PrtScn starts exactly one capture (captures={captures})");
+            Check(captures == 2, $"PrtScn and Ctrl+Alt+S start exactly one capture each (captures={captures})");
             Check(repeats == 1, $"Ctrl+PrtScn repeats the previous area once (repeats={repeats})");
             svc.Dispose();
             File.WriteAllLines(Path.Combine(dir, "report.txt"), report);

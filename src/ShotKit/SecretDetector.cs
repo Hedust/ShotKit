@@ -38,7 +38,8 @@ internal static class SecretDetector
         new("Privát kulcs", new Regex(@"-----BEGIN [A-Z ]*PRIVATE KEY-----", Opt)),
         new("Jelszó a kapcsolatban", new Regex(@"://[^\s:/@]+:([^\s@/]{3,})@", Opt)),
         // KEY=value assignments whose key name says "secret"; only the value is hidden.
-        new("Titkos érték", new Regex(@"(?i)\b[\w.\-]*(?:secret|token|passw(?:or)?d|pwd|api[_\-]?key|apikey|access[_\-]?key|private[_\-]?key|auth|credential)[\w.\-]*\s*[:=]\s*[""']?([^\s""']{6,})", Opt)),
+        // "author" and "tokenizer" are not secrets, and after "Authorization:" the scheme word is not the value.
+        new("Titkos érték", new Regex(@"(?i)\b[\w.\-]*(?:secret|token(?!iz)|passw(?:or)?d|pwd|api[_\-]?key|apikey|access[_\-]?key|private[_\-]?key|auth(?!or(?!iz))|credential)[\w.\-]*\s*[:=]\s*[""']?(?:(?:bearer|basic|digest)\s+)?([^\s""']{6,})", Opt)),
         // OCR often reads "-" as an en/em dash; without them the box would start mid-address.
         new("E-mail", new Regex(@"\b[A-Za-z0-9._%+\-‐-―]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", Opt)),
         new("IP-cím", new Regex(@"\b(?:\d{1,3}\.){3}\d{1,3}\b", Opt), Validate: IsPublicIPv4),

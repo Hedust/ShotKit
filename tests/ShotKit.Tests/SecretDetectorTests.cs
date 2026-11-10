@@ -42,9 +42,19 @@ public class SecretDetectorTests
     [InlineData("card 4111 1111 1111 1112 fails Luhn")]
     [InlineData("plain words in a normal sentence")]
     [InlineData("version 1.02.3.4 released")]
+    [InlineData("Author: Stephen King wrote it")]   // "auth" inside "author"
+    [InlineData("tokenizer: sentencepiece")]        // "token" inside "tokenizer"
     public void Ignores_harmless_text(string text)
     {
         Assert.Empty(Detect(text));
+    }
+
+    [Fact]
+    public void Authorization_header_hides_the_token_not_the_scheme()
+    {
+        // "Authorization: Bearer " is 22 characters, so the token starts at x = 220.
+        var f = Assert.Single(Detect("Authorization: Bearer 9f8a7b6c5d4e3f2a1b0c"));
+        Assert.True(f.Box.Left > 200, $"box should cover the token, not 'Bearer', was {f.Box}");
     }
 
     [Fact]

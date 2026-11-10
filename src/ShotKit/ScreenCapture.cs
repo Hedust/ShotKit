@@ -148,6 +148,7 @@ internal static class ScreenCapture
 internal static class Log
 {
     private static readonly object Gate = new();
+    private const long MaxBytes = 1 << 20;
 
     public static void Write(string message)
     {
@@ -156,8 +157,11 @@ internal static class Log
             lock (Gate)
             {
                 System.IO.Directory.CreateDirectory(Storage.DefaultRoot);
-                System.IO.File.AppendAllText(System.IO.Path.Combine(Storage.DefaultRoot, "shotkit.log"),
-                    $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {message}{Environment.NewLine}");
+                string path = System.IO.Path.Combine(Storage.DefaultRoot, "shotkit.log");
+                // The log only matters for recent problems: past 1 MB it becomes the single old file.
+                if (new System.IO.FileInfo(path) is { Exists: true, Length: > MaxBytes })
+                    System.IO.File.Move(path, System.IO.Path.Combine(Storage.DefaultRoot, "shotkit.old.log"), overwrite: true);
+                System.IO.File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {message}{Environment.NewLine}");
             }
         }
         catch

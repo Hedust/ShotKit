@@ -157,8 +157,16 @@ public partial class ThumbnailWindow : Window
         };
         if (dlg.ShowDialog() == true)
         {
-            Storage.WritePng(_record.LoadEditedOrRaw(), dlg.FileName);
-            ShowToast("Mentve");
+            try
+            {
+                Storage.WritePng(_record.LoadEditedOrRaw(), dlg.FileName);
+                ShowToast("Mentve");
+            }
+            catch (Exception ex)
+            {
+                Log.Write("save as failed: " + ex.Message);
+                MessageBox.Show($"Nem sikerült ide menteni:\n{dlg.FileName}\n\n{ex.Message}", "Mentés", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
         RestartTimer(TimeSpan.FromSeconds(3));
     }

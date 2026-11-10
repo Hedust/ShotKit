@@ -25,7 +25,7 @@ internal sealed class HotkeyService : IDisposable
     private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
     private Native.LowLevelKeyboardProc? _hookProc; // field keeps the delegate alive while native code holds it
     private uint _hookThreadId;
-    private bool _printScreenHeld;
+    private bool _printScreenHeld, _fallbackHeld;
 
     /// <summary>PrtScn presses taken by the hook (dev harness checks this).</summary>
     internal int HookHits;
@@ -54,7 +54,8 @@ internal sealed class HotkeyService : IDisposable
         bool hook = StartHook();
         bool ps = Native.RegisterHotKey(_source.Handle, IdPrintScreen, Native.MOD_NOREPEAT, Native.VK_SNAPSHOT);
         // Always keep a fallback so the app is usable even when PrtScn belongs to Windows or another tool.
-        bool fb = Native.RegisterHotKey(_source.Handle, IdFallback, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, 0x53 /* S */);
+        // With the hook it is handled there: RegisterHotKey would also take AltGr+S, a letter on many layouts.
+        bool fb = hook || Native.RegisterHotKey(_source.Handle, IdFallback, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, 0x53 /* S */);
         Native.RegisterHotKey(_source.Handle, IdDelayed, Native.MOD_SHIFT | Native.MOD_NOREPEAT, Native.VK_SNAPSHOT);
         Native.RegisterHotKey(_source.Handle, IdRepeat, Native.MOD_CONTROL | Native.MOD_NOREPEAT, Native.VK_SNAPSHOT);
         Native.RegisterHotKey(_source.Handle, IdText, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, 0x54 /* T */);
@@ -103,7 +104,27 @@ internal sealed class HotkeyService : IDisposable
 
     private IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0 && Marshal.ReadInt32(lParam) == Native.VK_SNAPSHOT) // KBDLLHOOKSTRUCT.vkCode
+        int vk = nCode >= 0 ? Marshal.ReadInt32(lParam) : 0; // KBDLLHOOKSTRUCT.vkCode
+        if (vk == 0x53 /* S */)
+        {
+            int m = wParam.ToInt32();
+            bool down = m == Native.WM_KEYDOWN || m == Native.WM_SYSKEYDOWN;
+            // Ctrl + left Alt only: AltGr (Ctrl + right Alt) + S types a letter, e.g. "đ" on the Hungarian layout.
+            if (down && !_fallbackHeld && Pressed(Native.VK_CONTROL) && Pressed(Native.VK_LMENU) && !Pressed(Native.VK_RMENU)
+                && !Pressed(Native.VK_SHIFT) && !Pressed(Native.VK_LWIN) && !Pressed(Native.VK_RWIN))
+            {
+                _fallbackHeld = true;
+                CaptureSession.PressedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                _dispatcher.BeginInvoke(() => Capture?.Invoke());
+                return (IntPtr)1;
+            }
+            if (_fallbackHeld)
+            {
+                if (!down) _fallbackHeld = false; // swallow auto-repeat and the matching key-up too
+                return (IntPtr)1;
+            }
+        }
+        else if (vk == Native.VK_SNAPSHOT)
         {
             int m = wParam.ToInt32();
             bool down = m == Native.WM_KEYDOWN || m == Native.WM_SYSKEYDOWN;

@@ -77,28 +77,16 @@ internal static class Storage
     public static CaptureRecord Create(BitmapSource bitmap, double scale)
     {
         var now = DateTime.Now;
-        string dir = Path.Combine(Root, now.ToString("yyyy-MM"));
+        string dir, baseName;
         try
         {
-            System.IO.Directory.CreateDirectory(dir);
+            (dir, baseName) = Reserve(Root, now);
         }
         catch (Exception ex) when (Root != DefaultRoot)
         {
-            // Chosen folder vanished (USB drive pulled, drive letter gone): never lose the capture.
+            // Chosen folder vanished or refuses files (USB drive pulled, read-only): never lose the capture.
             Log.Write($"save folder unavailable ({ex.Message}), using the default folder");
-            dir = Path.Combine(DefaultRoot, now.ToString("yyyy-MM"));
-            System.IO.Directory.CreateDirectory(dir);
-        }
-
-        string baseName;
-        lock (NameGate)
-        {
-            baseName = now.ToString("yyyyMMdd-HHmmss-fff");
-            int n = 2;
-            while (File.Exists(Path.Combine(dir, baseName + ".raw.png")))
-                baseName = now.ToString("yyyyMMdd-HHmmss-fff") + "-" + n++;
-            // Reserve the name right away so a capture in the same millisecond cannot collide.
-            File.WriteAllBytes(Path.Combine(dir, baseName + ".raw.png"), Array.Empty<byte>());
+            (dir, baseName) = Reserve(DefaultRoot, now);
         }
 
         var rec = new CaptureRecord { Directory = dir, BaseName = baseName, CreatedAt = now, Bitmap = bitmap, Scale = scale };
@@ -115,6 +103,23 @@ internal static class Storage
             }
         });
         return rec;
+    }
+
+    /// <summary>Creates the month folder and reserves a file name in it.</summary>
+    private static (string Dir, string BaseName) Reserve(string root, DateTime now)
+    {
+        string dir = Path.Combine(root, now.ToString("yyyy-MM"));
+        System.IO.Directory.CreateDirectory(dir);
+        lock (NameGate)
+        {
+            string baseName = now.ToString("yyyyMMdd-HHmmss-fff");
+            int n = 2;
+            while (File.Exists(Path.Combine(dir, baseName + ".raw.png")))
+                baseName = now.ToString("yyyyMMdd-HHmmss-fff") + "-" + n++;
+            // Reserve the name right away so a capture in the same millisecond cannot collide.
+            File.WriteAllBytes(Path.Combine(dir, baseName + ".raw.png"), Array.Empty<byte>());
+            return (dir, baseName);
+        }
     }
 
     public static void WritePng(BitmapSource bitmap, string path)
@@ -171,7 +176,23 @@ internal static class Storage
             }
             if (list.Count >= count) enough ??= Path.GetFileName(month);
         }
-        return list.OrderByDescending(r => r.CreatedAt).Take(count).ToList();
+        var recent = list.OrderByDescending(r => r.CreatedAt).Take(count).ToList();
+        foreach (var r in recent) r.Scale = ReadScale(r.SidecarPath);
+        return recent;
+    }
+
+    /// <summary>Display scale the capture was taken at (the editor sizes its tools by it); 1 without a sidecar.</summary>
+    private static double ReadScale(string sidecar)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(sidecar));
+            return doc.RootElement.GetProperty("scale").GetDouble();
+        }
+        catch
+        {
+            return 1.0;
+        }
     }
 
     private static readonly System.Text.RegularExpressions.Regex CaptureFile =
@@ -222,13 +243,12 @@ internal static class Storage
     public static int Cleanup(int retentionDays)
     {
         int photos = Cleanup(retentionDays, Roots);
-        if (retentionDays > 0)
-        {
-            string share = Path.Combine(Path.GetTempPath(), "ShotKit");
-            if (System.IO.Directory.Exists(share))
-                foreach (string f in System.IO.Directory.GetFiles(share))
-                    try { if (DateTime.Now - File.GetLastWriteTime(f) > TimeSpan.FromDays(retentionDays)) File.Delete(f); } catch { }
-        }
+        // Drag & drop copies are temporary whatever the retention says, "never" included.
+        var keep = TimeSpan.FromDays(retentionDays is > 0 and < 7 ? retentionDays : 7);
+        string share = Path.Combine(Path.GetTempPath(), "ShotKit");
+        if (System.IO.Directory.Exists(share))
+            foreach (string f in System.IO.Directory.GetFiles(share))
+                try { if (DateTime.Now - File.GetLastWriteTime(f) > keep) File.Delete(f); } catch { }
         return photos;
     }
 
@@ -266,7 +286,9 @@ internal static class Storage
         string dir = Path.Combine(Path.GetTempPath(), "ShotKit");
         System.IO.Directory.CreateDirectory(dir);
         string target = Path.Combine(dir, rec.FriendlyName);
-        if (File.Exists(rec.SharePath) && new FileInfo(rec.SharePath).Length > 0)
+        if (rec.Edited != null)
+            WritePng(rec.Edited, target); // its file may still be on the way to disk; never fall back to the raw one
+        else if (File.Exists(rec.SharePath) && new FileInfo(rec.SharePath).Length > 0)
             File.Copy(rec.SharePath, target, overwrite: true);
         else if (rec.Bitmap != null)
             WritePng(rec.Bitmap, target);

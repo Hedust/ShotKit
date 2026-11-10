@@ -120,7 +120,7 @@ public partial class App : Application
     internal static void RunCleanup()
     {
         int days = Settings.Current.RetentionDays;
-        if (days > 0) System.Threading.Tasks.Task.Run(() => Storage.Cleanup(days));
+        System.Threading.Tasks.Task.Run(() => Storage.Cleanup(days)); // with 0 only the temporary drag copies go
     }
 
     /// <summary>Ctrl+PrtScn: the same screen area again, no overlay. Falls back to a normal capture.</summary>
@@ -184,12 +184,13 @@ public partial class App : Application
     /// <summary>Capture → local save (background) → clipboard → corner thumbnail.</summary>
     internal static (CaptureRecord Record, ThumbnailWindow Thumbnail) Deliver(CaptureResult result)
     {
+        // Clipboard first: if saving fails, the capture is still there to paste.
+        ClipboardService.CopyImage(result.Bitmap);
         var record = Storage.Create(result.Bitmap, result.Monitor.Scale);
         // App text was read when the screen froze; keep what lies inside the capture, in image coordinates.
         if (result.UiaFindings != null)
             record.UiaTask = result.UiaFindings.ContinueWith(t => UiaText.ToImage(t.Result, result.ScreenRect, result.Offset),
                 System.Threading.Tasks.TaskContinuationOptions.OnlyOnRanToCompletion);
-        ClipboardService.CopyImage(result.Bitmap);
         var thumb = ThumbnailManager.Show(record, result.Monitor);
         Log.Write($"capture: delivered {result.Bitmap.PixelWidth}x{result.Bitmap.PixelHeight} in {CaptureSession.Clock.ElapsedMilliseconds} ms since hotkey");
 
