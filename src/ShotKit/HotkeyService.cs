@@ -26,6 +26,7 @@ internal sealed class HotkeyService : IDisposable
     private Native.LowLevelKeyboardProc? _hookProc; // field keeps the delegate alive while native code holds it
     private uint _hookThreadId;
     private bool _printScreenHeld, _fallbackHeld;
+    private int _overlayKeyHeld; // Esc or Enter taken for the open overlay, until its key-up
 
     /// <summary>PrtScn presses taken by the hook (dev harness checks this).</summary>
     internal int HookHits;
@@ -143,6 +144,31 @@ internal sealed class HotkeyService : IDisposable
             if (_printScreenHeld)
             {
                 if (!down) _printScreenHeld = false; // swallow auto-repeat and the matching key-up too
+                return (IntPtr)1;
+            }
+        }
+        else if (vk == Native.VK_ESCAPE || vk == Native.VK_RETURN)
+        {
+            // Windows does not always let the overlay become the foreground window, and then its key handler
+            // never sees Esc / Enter: they go to the app behind the frozen picture. So they are taken here.
+            int m = wParam.ToInt32();
+            bool down = m == Native.WM_KEYDOWN || m == Native.WM_SYSKEYDOWN;
+            // Plain keys only: Ctrl+Shift+Esc, Alt+Esc, Alt+Enter and the like stay with Windows.
+            if (down && _overlayKeyHeld == 0 && CaptureSession.IsActive
+                && !Pressed(Native.VK_CONTROL) && !Pressed(Native.VK_MENU) && !Pressed(Native.VK_LWIN) && !Pressed(Native.VK_RWIN))
+            {
+                _overlayKeyHeld = vk;
+                bool cancel = vk == Native.VK_ESCAPE;
+                _dispatcher.BeginInvoke(() =>
+                {
+                    if (cancel) CaptureSession.Active?.Cancel();
+                    else CaptureSession.Active?.FinishFullScreen();
+                });
+                return (IntPtr)1;
+            }
+            if (_overlayKeyHeld == vk)
+            {
+                if (!down) _overlayKeyHeld = 0; // swallow auto-repeat and the matching key-up too
                 return (IntPtr)1;
             }
         }

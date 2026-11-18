@@ -16,7 +16,7 @@ internal sealed record CaptureResult(BitmapSource Bitmap, MonitorInfo Monitor, I
 /// <summary>Freezes every monitor, shows one overlay per monitor, and returns the chosen region.</summary>
 internal sealed class CaptureSession
 {
-    private static CaptureSession? _active;
+    private static volatile CaptureSession? _active; // also read by the keyboard hook thread
     private readonly List<OverlayWindow> _overlays = new();
     private readonly Action<CaptureResult?> _done;
     private List<WindowInfo> _windows = new();
@@ -130,6 +130,12 @@ internal sealed class CaptureSession
         }
         if (result != null && _remember) Remember(screen, isWindow);
         _done(result);
+    }
+
+    /// <summary>Enter: the whole monitor the capture started on.</summary>
+    internal void FinishFullScreen()
+    {
+        if (PrimaryOverlay is { } o) Finish(o, new Int32Rect(0, 0, o.Bitmap.PixelWidth, o.Bitmap.PixelHeight));
     }
 
     /// <summary>"Capture previous area": grabs the same screen rectangle again without an overlay.</summary>

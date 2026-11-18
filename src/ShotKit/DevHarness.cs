@@ -266,11 +266,69 @@ internal static class DevHarness
             Check(svc.HookHits == 2, $"hook takes PrtScn and Ctrl+PrtScn once each, key-ups swallowed (hits={svc.HookHits})");
             Check(captures == 2, $"PrtScn and Ctrl+Alt+S start exactly one capture each (captures={captures})");
             Check(repeats == 1, $"Ctrl+PrtScn repeats the previous area once (repeats={repeats})");
+            if (status.Hook) OverlayKeys();
+            else Done();
+        };
+        t.Start();
+
+        void Done()
+        {
             svc.Dispose();
             File.WriteAllLines(Path.Combine(dir, "report.txt"), report);
             Application.Current.Shutdown();
-        };
-        t.Start();
+        }
+
+        void After(int ms, Action then)
+        {
+            var d = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            d.Tick += (_, _) => { d.Stop(); then(); };
+            d.Start();
+        }
+
+        // Esc and Enter must work on an open overlay even when it is not the foreground window, so the test
+        // hands the foreground back to the window that had it before the capture.
+        // A key is only injected while a capture is open: the hook swallows it, so it cannot reach another app.
+        void OverlayKeys()
+        {
+            bool gotImage = false;
+            IntPtr before = Native.GetForegroundWindow();
+            bool Unfocus()
+            {
+                Native.SetForegroundWindow(before);
+                var o = CaptureSession.Active?.PrimaryOverlay;
+                return o != null && Native.GetForegroundWindow() != new System.Windows.Interop.WindowInteropHelper(o).Handle;
+            }
+
+            CaptureSession.Start(_ => { }, rememberArea: false);
+            After(400, () =>
+            {
+                bool unfocused = Unfocus();
+                if (CaptureSession.IsActive) Tap(Native.VK_ESCAPE, 0x01);
+                After(300, () =>
+                {
+                    Check(unfocused && !CaptureSession.IsActive, $"Esc closes an overlay without keyboard focus (unfocused={unfocused})");
+                    CaptureSession.Active?.Cancel();
+                    CaptureSession.Start(r => gotImage = r != null, rememberArea: false);
+                    After(400, () =>
+                    {
+                        unfocused = Unfocus();
+                        if (CaptureSession.IsActive) Tap(Native.VK_RETURN, 0x1C);
+                        After(400, () =>
+                        {
+                            Check(unfocused && !CaptureSession.IsActive && gotImage, $"Enter captures the whole monitor without keyboard focus (unfocused={unfocused})");
+                            CaptureSession.Active?.Cancel();
+                            Done();
+                        });
+                    });
+                });
+            });
+        }
+
+        static void Tap(int vk, byte scan)
+        {
+            Native.keybd_event((byte)vk, scan, 0, UIntPtr.Zero);
+            Native.keybd_event((byte)vk, scan, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+        }
     }
 
     /// <summary>

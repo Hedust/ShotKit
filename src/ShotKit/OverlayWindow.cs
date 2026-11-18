@@ -215,8 +215,12 @@ internal sealed class OverlayWindow : Window
         if (!_primary) return;
 
         Activate();
-        Native.SetForegroundWindow(new WindowInteropHelper(this).Handle);
+        var hwnd = new WindowInteropHelper(this).Handle;
+        Native.SetForegroundWindow(hwnd);
         Keyboard.Focus(this);
+        // Windows may refuse the foreground switch. Esc / Enter still work then, through the keyboard hook.
+        if (Native.GetForegroundWindow() != hwnd)
+            Log.Write("capture: the overlay did not get keyboard focus");
         ShowHint();
 
         // Start in a meaningful state: show what is under the cursor right away.
