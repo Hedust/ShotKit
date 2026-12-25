@@ -22,9 +22,10 @@ public partial class App : Application
         base.OnStartup(e);
         DispatcherUnhandledException += (_, ex) =>
         {
-            Log.Write("unhandled: " + ex.Exception);
+            LogUnhandled(ex.Exception);
             ex.Handled = true;
         };
+        AppDomain.CurrentDomain.UnhandledException += (_, ex) => Log.Write("crash: " + ex.ExceptionObject);
 
         if (e.Args.Length >= 2 && e.Args[0] == "--render-ui")
         {
@@ -117,6 +118,25 @@ public partial class App : Application
         cleanup.Start();
     }
 
+    private string? _lastError;
+    private int _errorRepeats;
+
+    /// <summary>An error in layout comes back on every frame; logged each time it pushes all history out of the log in a second.</summary>
+    private void LogUnhandled(Exception ex)
+    {
+        string text = ex.ToString();
+        if (text != _lastError)
+        {
+            _lastError = text;
+            _errorRepeats = 0;
+            Log.Write("unhandled: " + text);
+        }
+        else if (++_errorRepeats % 100 == 0)
+        {
+            Log.Write($"unhandled: the same error {_errorRepeats} more times ({ex.Message})");
+        }
+    }
+
     internal static void RunCleanup()
     {
         int days = Settings.Current.RetentionDays;
@@ -157,22 +177,30 @@ public partial class App : Application
                     text == null ? "A Windows szövegfelismerő (OCR) nem érhető el ezen a gépen." : "A kijelölt területen nincs felismerhető szöveg.");
                 return;
             }
-            try { Clipboard.SetText(text); } catch (Exception ex) { Log.Write("text copy failed: " + ex.Message); }
-            string preview = text.Length > 120 ? text[..120] + "…" : text;
-            _tray?.Notify($"Szöveg másolva ({text.Length} karakter)", preview);
+            if (ClipboardService.CopyText(text))
+                _tray?.Notify($"Szöveg másolva ({text.Length} karakter)", text.Length > 120 ? text[..120] + "…" : text);
+            else
+                _tray?.Notify("A szöveg nem került a vágólapra", ClipboardService.BusyMessage);
             ScheduleTrim(TimeSpan.FromSeconds(8));
         });
     }
 
+    private DispatcherTimer? _delay;
+
     public void StartCaptureDelayed()
     {
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-        timer.Tick += (_, _) =>
+        // One countdown: pressing again restarts it instead of queueing a second capture.
+        if (_delay == null)
         {
-            timer.Stop();
-            StartCapture();
-        };
-        timer.Start();
+            _delay = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+            _delay.Tick += (_, _) =>
+            {
+                _delay.Stop();
+                StartCapture();
+            };
+        }
+        _delay.Stop();
+        _delay.Start();
     }
 
     private void OnCaptured(CaptureResult? result)
@@ -185,13 +213,15 @@ public partial class App : Application
     internal static (CaptureRecord Record, ThumbnailWindow Thumbnail) Deliver(CaptureResult result)
     {
         // Clipboard first: if saving fails, the capture is still there to paste.
-        ClipboardService.CopyImage(result.Bitmap);
-        var record = Storage.Create(result.Bitmap, result.Monitor.Scale);
+        byte[] png = Storage.EncodePng(result.Bitmap); // encoded once, for the clipboard and the file
+        bool copied = ClipboardService.CopyImage(result.Bitmap, png);
+        var record = Storage.Create(result.Bitmap, result.Monitor.Scale, png);
         // App text was read when the screen froze; keep what lies inside the capture, in image coordinates.
         if (result.UiaFindings != null)
             record.UiaTask = result.UiaFindings.ContinueWith(t => UiaText.ToImage(t.Result, result.ScreenRect, result.Offset),
                 System.Threading.Tasks.TaskContinuationOptions.OnlyOnRanToCompletion);
         var thumb = ThumbnailManager.Show(record, result.Monitor);
+        if (!copied) thumb.ShowToast("Foglalt a vágólap");
         Log.Write($"capture: delivered {result.Bitmap.PixelWidth}x{result.Bitmap.PixelHeight} in {CaptureSession.Clock.ElapsedMilliseconds} ms since hotkey");
 
         if (!Settings.Current.SmartRedact) return (record, thumb);

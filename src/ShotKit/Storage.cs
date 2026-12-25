@@ -74,7 +74,8 @@ internal static class Storage
 
     private static readonly object NameGate = new();
 
-    public static CaptureRecord Create(BitmapSource bitmap, double scale)
+    /// <param name="png">The bitmap already encoded, if the caller has it.</param>
+    public static CaptureRecord Create(BitmapSource bitmap, double scale, byte[]? png = null)
     {
         var now = DateTime.Now;
         string dir, baseName;
@@ -94,7 +95,8 @@ internal static class Storage
         {
             try
             {
-                WritePng(bitmap, rec.RawPath);
+                if (png != null) WriteFile(rec.RawPath, fs => fs.Write(png));
+                else WritePng(bitmap, rec.RawPath);
                 WriteSidecar(rec, bitmap.PixelWidth, bitmap.PixelHeight);
             }
             catch (Exception ex)
@@ -126,9 +128,15 @@ internal static class Storage
     {
         var enc = new PngBitmapEncoder();
         enc.Frames.Add(BitmapFrame.Create(bitmap));
+        WriteFile(path, enc.Save);
+    }
+
+    /// <summary>Through a temporary file, so a crash never leaves half an image under the real name.</summary>
+    private static void WriteFile(string path, Action<Stream> write)
+    {
         string tmp = path + ".tmp";
         using (var fs = File.Create(tmp))
-            enc.Save(fs);
+            write(fs);
         File.Move(tmp, path, overwrite: true);
     }
 
@@ -268,7 +276,7 @@ internal static class Storage
                 Log.Write($"cleanup: cannot delete {Path.GetFileName(f)}: {ex.Message}");
             }
         }
-        foreach (string month in files.Select(Path.GetDirectoryName).Distinct())
+        foreach (string? month in files.Select(Path.GetDirectoryName).Distinct())
         {
             try
             {

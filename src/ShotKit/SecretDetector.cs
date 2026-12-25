@@ -39,9 +39,10 @@ internal static class SecretDetector
         new("Jelszó a kapcsolatban", new Regex(@"://[^\s:/@]+:([^\s@/]{3,})@", Opt)),
         // KEY=value assignments whose key name says "secret"; only the value is hidden.
         // "author" and "tokenizer" are not secrets, and after "Authorization:" the scheme word is not the value.
-        new("Titkos érték", new Regex(@"(?i)\b[\w.\-]*(?:secret|token(?!iz)|passw(?:or)?d|pwd|api[_\-]?key|apikey|access[_\-]?key|private[_\-]?key|auth(?!or(?!iz))|credential)[\w.\-]*\s*[:=]\s*[""']?(?:(?:bearer|basic|digest)\s+)?([^\s""']{6,})", Opt)),
+        // The {0,80} and {1,64} limits here and in the e-mail rule keep a minified line of 50,000 characters linear.
+        new("Titkos érték", new Regex(@"(?i)\b[\w.\-]{0,80}(?:secret|token(?!iz)|passw(?:or)?d|pwd|api[_\-]?key|apikey|access[_\-]?key|private[_\-]?key|auth(?!or(?!iz))|credential)[\w.\-]{0,80}\s*[:=]\s*[""']?(?:(?:bearer|basic|digest)\s+)?([^\s""']{6,})", Opt)),
         // OCR often reads "-" as an en/em dash; without them the box would start mid-address.
-        new("E-mail", new Regex(@"\b[A-Za-z0-9._%+\-‐-―]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", Opt)),
+        new("E-mail", new Regex(@"\b[A-Za-z0-9._%+\-‐-―]{1,64}@[A-Za-z0-9.\-]{1,255}\.[A-Za-z]{2,}\b", Opt)),
         new("IP-cím", new Regex(@"\b(?:\d{1,3}\.){3}\d{1,3}\b", Opt), Validate: IsPublicIPv4),
         new("Kártyaszám", new Regex(@"\b(?:\d[ \-]?){12,18}\d\b", Opt), Validate: IsLuhn),
     };

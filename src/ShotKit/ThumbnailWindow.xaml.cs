@@ -65,8 +65,7 @@ public partial class ThumbnailWindow : Window
 
         CopyBtn.Click += (_, _) =>
         {
-            ClipboardService.CopyImage(_record.LoadEditedOrRaw());
-            ShowToast("Másolva");
+            ShowToast(ClipboardService.CopyImage(_record.LoadEditedOrRaw()) ? "Másolva" : "Foglalt a vágólap");
         };
         SaveBtn.Click += (_, _) => SaveAs();
         RedactCopyBtn.Click += (_, _) => RedactAndCopy();
@@ -106,16 +105,21 @@ public partial class ThumbnailWindow : Window
         }
         _record.Redactions = boxes; // the editor starts from the raw capture and must keep these
         var bmp = AnnotationSurface.Export(_record.LoadBitmap(), items, null);
-        ClipboardService.CopyImage(bmp);
+        bool copied = ClipboardService.CopyImage(bmp);
         _record.Edited = bmp;
         string path = _record.EditedPath;
-        System.Threading.Tasks.Task.Run(() => Storage.WritePng(bmp, path));
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            try { Storage.WritePng(bmp, path); }
+            catch (Exception ex) { Log.Write("redacted save failed: " + ex.Message); }
+        });
         Img.ImageSource = bmp;
         BadgeText.Text = "✓ kitakarva";
         Badge.Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x30, 0xD1, 0x58));
         RedactCopyBtn.Visibility = Visibility.Collapsed;
         SaveBtn.Visibility = Visibility.Visible;
-        ShowToast("Kitakarva · másolva");
+        // On failure the clipboard still holds the uncovered capture: never claim otherwise.
+        ShowToast(copied ? "Kitakarva · másolva" : "Kitakarva, de NEM másolva");
     }
 
     internal void ShowToast(string text)

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -58,8 +59,7 @@ internal sealed class AnnotationSurface : FrameworkElement
         var full = new Rect(0, 0, _image.PixelWidth, _image.PixelHeight);
         dc.DrawImage(_image, full);
 
-        foreach (var a in Items) a.Render(dc, _rc);
-        Preview?.Render(dc, _rc);
+        RenderItems(dc, Preview == null ? Items : Items.Append(Preview), _rc);
 
         foreach (var sug in Suggestions)
         {
@@ -96,6 +96,22 @@ internal sealed class AnnotationSurface : FrameworkElement
         }
     }
 
+    /// <summary>
+    /// Draws the annotations in order. Pixelation samples the raw capture, so over an earlier solid box it would
+    /// bring the hidden text back as weak blocks: the boxes under it are drawn again on top.
+    /// </summary>
+    private static void RenderItems(DrawingContext dc, IEnumerable<Annotation> items, RenderContext rc)
+    {
+        var boxes = new List<RedactAnnotation>();
+        foreach (var a in items)
+        {
+            a.Render(dc, rc);
+            if (a is RedactAnnotation box) boxes.Add(box);
+            else if (a is PixelateAnnotation)
+                foreach (var b in boxes.Where(b => b.R.IntersectsWith(a.Bounds))) b.Render(dc, rc);
+        }
+    }
+
     /// <summary>Renders the final image (annotations baked in, crop applied) at native resolution.</summary>
     public static BitmapSource Export(BitmapSource image, IEnumerable<Annotation> items, Int32Rect? crop)
     {
@@ -106,7 +122,7 @@ internal sealed class AnnotationSurface : FrameworkElement
         {
             dc.PushTransform(new TranslateTransform(-area.X, -area.Y));
             dc.DrawImage(image, new Rect(0, 0, image.PixelWidth, image.PixelHeight));
-            foreach (var a in items) a.Render(dc, rc);
+            RenderItems(dc, items, rc);
             dc.Pop();
         }
         var rtb = new RenderTargetBitmap(area.Width, area.Height, 96, 96, PixelFormats.Pbgra32);

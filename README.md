@@ -46,13 +46,13 @@ dotnet publish src/ShotKit -c Release -r win-x64 --self-contained false `
 
 Indítás után a tálcán ül. A tálca-ikonra kattintva fotóz, jobb gombbal megnyílik a menü (Indítás a Windowszal, mappa, kilépés). Ha az exe-t újra elindítod, az is fotót készít.
 
-**PrtScn és a Kivágóeszköz:** Windows 11-en a PrtScn alapból a Kivágóeszközt nyitja meg. Amíg a ShotKit fut, egy billentyűzet-hook elveszi előle a `PrtScn` és a `Shift+PrtScn` billentyűt, így nem kell a Windows-beállításhoz nyúlnod. A ShotKit nem módosít semmilyen beállítást, és ha kilép, a PrtScn újra a Windowsé. Az `Alt+PrtScn` (aktív ablak a vágólapra) és a `Win+PrtScn` továbbra is a Windowsé marad. Egy kivétel van: amikor egy rendszergazdaként futó ablak van fókuszban, a hook nem kapja meg a billentyűt. Ha a hook nem indul el, a ShotKit a `Ctrl+Alt+S` billentyűre vált, és értesítésben jelzi, hol kapcsolhatod ki a Windows-beállítást (*Beállítások → Akadálymentesség → Billentyűzet → „Print Screen billentyű a képernyőkivágáshoz”*).
+**PrtScn és a Kivágóeszköz:** Windows 11-en a PrtScn alapból a Kivágóeszközt nyitja meg. Amíg a ShotKit fut, egy billentyűzet-hook elveszi előle a `PrtScn` és a `Shift+PrtScn` billentyűt, így nem kell a Windows-beállításhoz nyúlnod. A ShotKit nem módosít semmilyen beállítást, és ha kilép, a PrtScn újra a Windowsé. Az `Alt+PrtScn` (aktív ablak a vágólapra) és a `Win+PrtScn` továbbra is a Windowsé marad. A `Ctrl+Alt+S` és a `Ctrl+Alt+T` csak a bal oldali `Alt` gombbal működik, így az `AltGr`-rel írt betűk (például az `AltGr+S` = `đ`) megmaradnak. Amikor egy rendszergazdaként futó ablak van fókuszban, a hook nem kapja meg a billentyűket: ilyenkor a ShotKit a Windowsnál regisztrált gyorsbillentyűkre vált, a `PrtScn` viszont a Kivágóeszközé lehet, ha a Windows-beállítása be van kapcsolva (ekkor használd a `Ctrl+Alt+S`-t). Ha a hook nem indul el, a ShotKit a `Ctrl+Alt+S` billentyűre vált, és értesítésben jelzi, hol kapcsolhatod ki a Windows-beállítást (*Beállítások → Akadálymentesség → Billentyűzet → „Print Screen billentyű a képernyőkivágáshoz”*).
 
 ## Fejlesztés
 
 ```powershell
 dotnet build src/ShotKit
-dotnet test tests/ShotKit.Tests          # titokfelismerő szabályok
+dotnet test tests/ShotKit.Tests          # titokfelismerő és gyorsbillentyű-szabályok
 
 # Fejlesztői kapcsolók
 ShotKit.exe --selftest <mappa>   # valódi fotózási folyamat egér/billentyűzet nélkül, időméréssel → report.txt
@@ -75,6 +75,7 @@ Felépítés (`src/ShotKit`):
 | `Settings.cs`, `SettingsWindow.xaml(.cs)` | Beállítások (helyi JSON), mappa-ellenőrzés, automatikus törlés |
 | `Beauty.cs`, `PinWindow.cs` | Szép háttér, kitűzés |
 | `Storage.cs`, `ClipboardService.cs` | Helyi mentés, előzményekből kizárt vágólap |
-| `App.xaml.cs`, `TrayIcon.cs`, `HotkeyService.cs` | Tálca, gyorsbillentyűk, bemelegítés, memóriakezelés |
+| `App.xaml.cs`, `TrayIcon.cs` | Tálca, bemelegítés, memóriakezelés |
+| `HotkeyService.cs`, `KeyClaims.cs` | Billentyűzet-hook és gyorsbillentyűk; a szabályok, hogy melyik gombnyomás a ShotKité |
 
 Teljesítmény-trükkök: egyetlen BitBlt a teljes virtuális asztalra; az első fotó előtt egyszer, láthatatlanul lefut a teljes útvonal (JIT + WPF első ablak), így az első PrtScn is ~130 ms; fotó után a nagy bitmapek felszabadulnak, a többit (legfeljebb 128 MB) viszont a Windows a memóriában tartja, így a tétlenség utáni első PrtScn sem várja meg, hogy a program visszajöjjön a lemezről.

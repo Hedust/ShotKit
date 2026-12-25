@@ -146,6 +146,32 @@ public class SecretDetectorTests
     }
 
     [Fact]
+    public void A_long_minified_line_is_scanned_quickly()
+    {
+        // UI Automation hands over lines of up to 50,000 characters; this one took about 9 seconds.
+        string line = string.Concat(Enumerable.Repeat("ab-", 50_000 / 3));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        SecretDetector.Scan(line);
+        Assert.True(sw.ElapsedMilliseconds < 2000, $"took {sw.ElapsedMilliseconds} ms");
+    }
+
+    [Fact]
+    public void Pixelation_over_a_solid_box_does_not_bring_the_hidden_text_back()
+    {
+        var white = new byte[100 * 100 * 4];
+        System.Array.Fill(white, (byte)255);
+        var image = System.Windows.Media.Imaging.BitmapSource.Create(100, 100, 96, 96, System.Windows.Media.PixelFormats.Bgr32, null, white, 400);
+        var result = AnnotationSurface.Export(image, new Annotation[]
+        {
+            new RedactAnnotation { R = new Rect(20, 20, 40, 40) },
+            new PixelateAnnotation { R = new Rect(0, 0, 100, 100) },
+        }, null);
+        var pixel = new byte[4];
+        result.CopyPixels(new Int32Rect(40, 40, 1, 1), pixel, 4, 0);
+        Assert.True(pixel[0] < 32, $"the box must stay black, was {pixel[0]}");
+    }
+
+    [Fact]
     public void Password_in_connection_string_is_found()
     {
         Assert.Contains(Detect("postgres://admin:S3cretPass@db:5432/app"), f => f.Kind == "Jelszó a kapcsolatban");

@@ -78,7 +78,7 @@ internal sealed class PinWindow : Window
         KeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape) Close();
-            else if (e.Key == Key.C && (Keyboard.Modifiers & ModifierKeys.Control) != 0) ClipboardService.CopyImage(_bitmap);
+            else if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control) ClipboardService.CopyImage(_bitmap);
         };
         ContextMenu = BuildMenu();
     }

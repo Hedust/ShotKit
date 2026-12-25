@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Threading;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -10,40 +9,45 @@ namespace ShotKit;
 
 internal static class ClipboardService
 {
+    public const string BusyMessage = "Nem sikerült: a vágólapot egy másik program foglalja";
+
     /// <summary>
     /// Puts an image on the clipboard as bitmap + PNG. The extra formats keep it out of
     /// Win+V history and cloud clipboard sync, so a raw capture with secrets is not retained.
     /// </summary>
-    public static bool CopyImage(BitmapSource bitmap)
+    /// <param name="png">The bitmap already encoded, if the caller has it.</param>
+    public static bool CopyImage(BitmapSource bitmap, byte[]? png = null)
     {
         var data = new DataObject();
         // CF_DIB readers (Paint, older apps) ignore alpha and would show a window shot's transparent
         // shadow as black, so they get a copy on white; the PNG format keeps the transparency.
         data.SetImage(HasAlpha(bitmap) ? Flatten(bitmap) : bitmap);
-        data.SetData("PNG", new MemoryStream(Storage.EncodePng(bitmap)));
+        data.SetData("PNG", new MemoryStream(png ?? Storage.EncodePng(bitmap)));
         data.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[4]));
         data.SetData("CanIncludeInClipboardHistory", new MemoryStream(BitConverter.GetBytes(0)));
         data.SetData("CanUploadToCloudClipboard", new MemoryStream(BitConverter.GetBytes(0)));
 
-        // Another app may hold the clipboard open for a moment; retry briefly.
-        for (int attempt = 0; attempt < 8; attempt++)
+        return Put(() => Clipboard.SetDataObject(data, copy: true));
+    }
+
+    public static bool CopyText(string text) => Put(() => Clipboard.SetText(text));
+
+    /// <summary>
+    /// False if another app keeps the clipboard open. WPF itself retries for about a second per call, on the UI
+    /// thread; more rounds here would freeze the app (8 rounds: up to 8 seconds without a working PrtScn).
+    /// </summary>
+    private static bool Put(Action copy)
+    {
+        try
         {
-            try
-            {
-                Clipboard.SetDataObject(data, copy: true);
-                return true;
-            }
-            catch (COMException)
-            {
-                Thread.Sleep(25);
-            }
-            catch (ExternalException)
-            {
-                Thread.Sleep(25);
-            }
+            copy();
+            return true;
         }
-        Log.Write("clipboard busy, copy failed");
-        return false;
+        catch (ExternalException ex) // includes COMException
+        {
+            Log.Write("clipboard busy, copy failed: " + ex.Message);
+            return false;
+        }
     }
 
     private static bool HasAlpha(BitmapSource b) => b.Format == PixelFormats.Pbgra32 || b.Format == PixelFormats.Bgra32;

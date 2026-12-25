@@ -30,6 +30,33 @@ internal static class Native
     public static extern IntPtr CallNextHookEx(IntPtr hook, int nCode, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
+    public static extern UIntPtr SetTimer(IntPtr hWnd, UIntPtr id, uint ms, IntPtr proc);
+
+    public delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint pid, uint tid, uint flags);
+
+    [DllImport("user32.dll")]
+    public static extern bool UnhookWinEvent(IntPtr hook);
+
+    public const uint EVENT_SYSTEM_FOREGROUND = 3, WINEVENT_OUTOFCONTEXT = 0;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+
+    /// <summary>True for a window whose process this one may not inspect (admin apps): Windows hides its keys from our hook too.</summary>
+    public static bool IsHigherPrivileged(IntPtr hwnd)
+    {
+        const uint PROCESS_QUERY_INFORMATION = 0x400;
+        if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out uint pid) == 0 || pid == 0) return false;
+        IntPtr process = OpenProcess(PROCESS_QUERY_INFORMATION, false, pid);
+        if (process == IntPtr.Zero) return Marshal.GetLastWin32Error() == 5 /* ERROR_ACCESS_DENIED */;
+        CloseHandle(process);
+        return false;
+    }
+
+    [DllImport("user32.dll")]
     public static extern short GetAsyncKeyState(int vk);
 
     [DllImport("user32.dll")]
@@ -51,7 +78,7 @@ internal static class Native
     public struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public POINT pt; }
 
     public const int WH_KEYBOARD_LL = 13;
-    public const int WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104, WM_QUIT = 0x12;
+    public const int WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104, WM_QUIT = 0x12, WM_TIMER = 0x113;
     public const int VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_LMENU = 0xA4, VK_RMENU = 0xA5, VK_LWIN = 0x5B, VK_RWIN = 0x5C;
     public const int VK_RETURN = 0x0D, VK_ESCAPE = 0x1B;
     public const uint KEYEVENTF_KEYUP = 0x2;

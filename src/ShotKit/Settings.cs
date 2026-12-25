@@ -54,6 +54,9 @@ internal sealed class Settings
         if (Current.SaveFolder != null && FolderProblem(Current.SaveFolder) != null)
         {
             Log.Write("save folder rejected at startup: " + Current.SaveFolder);
+            // Keep it for history and retention: an unplugged drive may come back.
+            if (!Current.PreviousFolders.Contains(Current.SaveFolder, StringComparer.OrdinalIgnoreCase))
+                Current.PreviousFolders.Add(Current.SaveFolder);
             Current.SaveFolder = null;
         }
     }

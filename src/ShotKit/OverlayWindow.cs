@@ -21,6 +21,10 @@ internal sealed class OverlayWindow : Window
     private const int MagPixels = 15;     // odd, so there is a true center pixel
     private const double MagSize = 120;   // DIPs
 
+    // Not Cascadia Mono: Windows Terminal ships it as a shared font, and an update deletes that file under a running
+    // ShotKit. WPF then threw on every mouse move, and the overlay stopped drawing until a restart.
+    private static readonly FontFamily Mono = new("Consolas");
+
     private readonly CaptureSession _session;
     private readonly List<Int32Rect> _windows;
     private readonly bool _primary;
@@ -136,9 +140,9 @@ internal sealed class OverlayWindow : Window
         magGrid.Children.Add(new Rectangle { Width = 1, Height = MagSize, Fill = new SolidColorBrush(Color.FromArgb(0x40, 255, 255, 255)), HorizontalAlignment = HorizontalAlignment.Center });
         magGrid.Children.Add(center);
 
-        _magCoords = new TextBlock { Foreground = new SolidColorBrush(Color.FromRgb(0xD1, 0xD1, 0xD6)), FontSize = 11, FontFamily = new FontFamily("Cascadia Mono, Consolas") };
+        _magCoords = new TextBlock { Foreground = new SolidColorBrush(Color.FromRgb(0xD1, 0xD1, 0xD6)), FontSize = 11, FontFamily = Mono };
         _magSwatch = new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(2), BorderBrush = new SolidColorBrush(Color.FromArgb(0x55, 255, 255, 255)), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
-        _magHex = new TextBlock { Foreground = Brushes.White, FontSize = 11, FontFamily = new FontFamily("Cascadia Mono, Consolas") };
+        _magHex = new TextBlock { Foreground = Brushes.White, FontSize = 11, FontFamily = Mono };
         var hexRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         hexRow.Children.Add(_magSwatch);
         hexRow.Children.Add(_magHex);
@@ -179,6 +183,7 @@ internal sealed class OverlayWindow : Window
         MouseMove += OnMove;
         MouseLeftButtonUp += OnUp;
         MouseRightButtonDown += OnRightDown;
+        LostMouseCapture += (_, _) => AbortDrag(); // e.g. Alt+Tab in the middle of a drag
         MouseLeave += (_, _) => { if (!_dragging) HideCursorChrome(); };
         KeyDown += OnKey;
     }
@@ -299,7 +304,13 @@ internal sealed class OverlayWindow : Window
         _dragging = false;
         ReleaseMouseCapture();
 
-        if (_moved && _selection.Width >= 2 && _selection.Height >= 2)
+        if (_moved && (_selection.Width < 2 || _selection.Height < 2))
+        {
+            // A drag along one line selects nothing. It is not a click either: do not grab the whole screen.
+            ClearSelection();
+            UpdateHover(ClampPx(e.GetPosition(_px)));
+        }
+        else if (_moved)
             _session.Finish(this, _selection);
         else if (_hover is { } win)
             _session.Finish(this, win, isWindow: true);
@@ -313,10 +324,8 @@ internal sealed class OverlayWindow : Window
         if (_dragging && _moved)
         {
             // Abort the current drag but stay in capture mode.
-            _dragging = false;
-            _moved = false;
             ReleaseMouseCapture();
-            ClearSelection();
+            AbortDrag();
             UpdateHover(ClampPx(e.GetPosition(_px)));
         }
         else
@@ -326,8 +335,18 @@ internal sealed class OverlayWindow : Window
         e.Handled = true;
     }
 
+    private void AbortDrag()
+    {
+        if (!_dragging) return;
+        _dragging = _moved = false;
+        ClearSelection();
+    }
+
     private void OnKey(object sender, KeyEventArgs e)
     {
+        // Same rules as the keyboard hook: a key still held from before the capture (Enter in the tray menu)
+        // and combinations such as Ctrl+Enter are not meant for the overlay.
+        if (e.IsRepeat || (Keyboard.Modifiers & ~ModifierKeys.Shift) != 0) return;
         switch (e.Key)
         {
             case Key.Escape:

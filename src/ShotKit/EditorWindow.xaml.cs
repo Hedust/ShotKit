@@ -99,7 +99,9 @@ public partial class EditorWindow : Window
         Surface.MouseLeftButtonDown += OnDown;
         Surface.MouseMove += OnMove;
         Surface.MouseLeftButtonUp += OnUp;
+        Surface.LostMouseCapture += (_, _) => AbortDrag(); // Esc, or Alt+Tab in the middle of a drag
         PreviewKeyDown += OnKey;
+        PreviewTextInput += OnTextInput;
         Stage.SizeChanged += (_, _) => UpdateViewScale();
         Fit.LayoutUpdated += (_, _) => UpdateViewScale();
         SourceInitialized += (_, _) =>
@@ -164,6 +166,7 @@ public partial class EditorWindow : Window
                 ToolTip = $"{Palette[i].Name}  ({i + 1})",
             };
             rb.Checked += (_, _) => ApplyColor(index);
+            rb.Click += (_, _) => ApplyColor(index); // already the current color, but maybe not the selected item's
             _swatches.Add(rb);
             SwatchPanel.Children.Add(rb);
         }
@@ -250,9 +253,11 @@ public partial class EditorWindow : Window
         Bind(ToolRedact, Tool.Redact);
         Bind(ToolPixelate, Tool.Pixelate);
         Bind(ToolCrop, Tool.Crop);
-        SizeS.Checked += (_, _) => ApplySize(0);
-        SizeM.Checked += (_, _) => ApplySize(1);
-        SizeL.Checked += (_, _) => ApplySize(2);
+        foreach (var (rb, i) in new[] { (SizeS, 0), (SizeM, 1), (SizeL, 2) })
+        {
+            rb.Checked += (_, _) => ApplySize(i);
+            rb.Click += (_, _) => ApplySize(i);
+        }
     }
 
     private RadioButton ToolButtonFor(Tool t) => t switch
@@ -285,7 +290,7 @@ public partial class EditorWindow : Window
     private void ApplyColor(int i)
     {
         _color = Palette[i].Color;
-        if (Surface.Selected is { } sel and not RedactAnnotation and not PixelateAnnotation)
+        if (Surface.Selected is { } sel and not RedactAnnotation and not PixelateAnnotation && sel.Color != _color)
         {
             PushUndo();
             sel.Color = _color;
@@ -301,13 +306,19 @@ public partial class EditorWindow : Window
     private void ApplySize(int i)
     {
         _sizeIndex = i;
-        if (Surface.Selected is { } sel)
+        if (_textBox != null) SizeTextBox(_textBox);
+        if (Surface.Selected is { } sel and not RedactAnnotation and not PixelateAnnotation and not HighlightAnnotation
+            && Math.Abs(sel.Size - CurrentSize) > 0.01)
         {
             PushUndo();
             sel.Size = CurrentSize;
             Changed();
         }
     }
+
+    /// <summary>Picks a color / size from the keyboard: also applies when it is the current one already.</summary>
+    private void PickColor(int i) { SelectColor(i); ApplyColor(i); }
+    private void PickSize(int i) { SelectSize(i); ApplySize(i); }
 
     private double CurrentSize => Sizes[_sizeIndex] * _uiScale;
 
@@ -432,7 +443,6 @@ public partial class EditorWindow : Window
     private void OnUp(object sender, MouseButtonEventArgs e)
     {
         if (!Surface.IsMouseCaptured) return;
-        Surface.ReleaseMouseCapture();
 
         if (_moving)
         {
@@ -446,7 +456,9 @@ public partial class EditorWindow : Window
             if (r.Width >= 4 && r.Height >= 4)
             {
                 PushUndo();
-                _crop = new Int32Rect((int)Math.Round(r.X), (int)Math.Round(r.Y), (int)Math.Round(r.Width), (int)Math.Round(r.Height));
+                // Round the edges, not the size: X and width rounded up separately could end past the image.
+                int x1 = (int)Math.Round(r.Left), y1 = (int)Math.Round(r.Top);
+                _crop = new Int32Rect(x1, y1, (int)Math.Round(r.Right) - x1, (int)Math.Round(r.Bottom) - y1);
                 Surface.Crop = _crop;
                 Changed();
                 SizeInfo.Text = $"{_crop.Value.Width} × {_crop.Value.Height} px  (vágva)";
@@ -464,6 +476,16 @@ public partial class EditorWindow : Window
             _drawing = null;
             Surface.Preview = null;
         }
+        Surface.ReleaseMouseCapture(); // last: losing the capture earlier means the drag was aborted
+        Surface.InvalidateVisual();
+    }
+
+    private void AbortDrag()
+    {
+        _moving = _cropping = false;
+        _drawing = null;
+        Surface.Preview = null;
+        Surface.CropPreview = null;
         Surface.InvalidateVisual();
     }
 
@@ -532,27 +554,21 @@ public partial class EditorWindow : Window
     private void StartText(Point p, string initial)
     {
         // The editing box looks exactly like the finished label (WYSIWYG).
-        double fontSize = TextAnnotation.FontSizeFor(CurrentSize);
-        var pad = TextAnnotation.PaddingFor(fontSize);
         var fg = new SolidColorBrush(TextAnnotation.TextColorOn(_color));
         _textOrigin = p;
         _textBox = new TextBox
         {
             Style = (Style)FindResource("PillTextBox"),
             Text = initial,
-            FontSize = fontSize,
             FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"),
             FontWeight = FontWeights.SemiBold,
             Foreground = fg,
             CaretBrush = fg,
             Background = new SolidColorBrush(_color),
-            Tag = new CornerRadius(TextAnnotation.RadiusFor(fontSize)),
-            // TextBox adds ~2px of its own inset on each side.
-            Padding = new Thickness(Math.Max(0, pad.Left - 2), pad.Top, Math.Max(0, pad.Right - 2), pad.Bottom),
             AcceptsReturn = true,
-            MinWidth = fontSize * 1.2 + pad.Left + pad.Right,
             SelectionBrush = new SolidColorBrush(Color.FromRgb(0x0A, 0x84, 0xFF)),
         };
+        SizeTextBox(_textBox);
         Canvas.SetLeft(_textBox, p.X);
         Canvas.SetTop(_textBox, p.Y);
         _textBox.PreviewKeyDown += (_, e) =>
@@ -564,6 +580,17 @@ public partial class EditorWindow : Window
         TextLayer.Children.Add(_textBox);
         _textBox.Focus();
         _textBox.CaretIndex = initial.Length;
+    }
+
+    private void SizeTextBox(TextBox box)
+    {
+        double fontSize = TextAnnotation.FontSizeFor(CurrentSize);
+        var pad = TextAnnotation.PaddingFor(fontSize);
+        box.FontSize = fontSize;
+        box.Tag = new CornerRadius(TextAnnotation.RadiusFor(fontSize));
+        // TextBox adds ~2px of its own inset on each side.
+        box.Padding = new Thickness(Math.Max(0, pad.Left - 2), pad.Top, Math.Max(0, pad.Right - 2), pad.Bottom);
+        box.MinWidth = fontSize * 1.2 + pad.Left + pad.Right;
     }
 
     private void EditExistingText(TextAnnotation ta)
@@ -629,9 +656,26 @@ public partial class EditorWindow : Window
     private void OnKey(object sender, KeyEventArgs e)
     {
         if (_textBox != null && _textBox.IsKeyboardFocused) return;
+        // Alt and AltGr (= Ctrl+Alt) combinations are menus and letters, not shortcuts: AltGr+C types "&" on the
+        // Hungarian layout and must not copy.
+        if ((Keyboard.Modifiers & (ModifierKeys.Alt | ModifierKeys.Windows)) != 0) return;
         bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
         bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
-        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        var key = e.Key;
+
+        if (Surface.IsMouseCaptured)
+        {
+            // In the middle of a drag only Esc means something: it drops the drag, not the window.
+            if (key == Key.Escape) Surface.ReleaseMouseCapture();
+            e.Handled = key is not (Key.LeftShift or Key.RightShift);
+            return;
+        }
+        // A held key must not pin, copy or switch over and over; stepping through the history may repeat.
+        if (e.IsRepeat && !(ctrl && key is Key.Z or Key.Y))
+        {
+            e.Handled = true;
+            return;
+        }
 
         if (ctrl)
         {
@@ -668,10 +712,10 @@ public partial class EditorWindow : Window
             case Key.P: Pin(); break;
             case Key.K: AutoRedact(); break;
             case Key.G: CycleBeauty(); break;
-            case >= Key.D1 and <= Key.D8: SelectColor(key - Key.D1); break;
-            case >= Key.NumPad1 and <= Key.NumPad8: SelectColor(key - Key.NumPad1); break;
-            case Key.OemOpenBrackets: SelectSize(Math.Max(0, _sizeIndex - 1)); break;
-            case Key.OemCloseBrackets: SelectSize(Math.Min(2, _sizeIndex + 1)); break;
+            case >= Key.D1 and <= Key.D8: PickColor(key - Key.D1); break;
+            case >= Key.NumPad1 and <= Key.NumPad8: PickColor(key - Key.NumPad1); break;
+            case Key.OemOpenBrackets: PickSize(Math.Max(0, _sizeIndex - 1)); break;
+            case Key.OemCloseBrackets: PickSize(Math.Min(2, _sizeIndex + 1)); break;
             case Key.Delete or Key.Back:
                 if (Surface.Selected is { } sel)
                 {
@@ -682,11 +726,20 @@ public partial class EditorWindow : Window
                 }
                 break;
             case Key.Escape:
-                if (Surface.Selected != null) { Surface.Selected = null; Surface.InvalidateVisual(); }
+                if (ShapePopup.IsOpen) ShapePopup.IsOpen = false;
+                else if (Surface.Selected != null) { Surface.Selected = null; Surface.InvalidateVisual(); }
                 else Close();
                 break;
             default: return;
         }
+        e.Handled = true;
+    }
+
+    /// <summary>"[" and "]" typed with AltGr (Hungarian, German, ... layouts), where they have no key of their own.</summary>
+    private void OnTextInput(object sender, TextCompositionEventArgs e)
+    {
+        if (_textBox != null || e.Text is not ("[" or "]")) return;
+        PickSize(Math.Clamp(_sizeIndex + (e.Text == "[" ? -1 : 1), 0, 2));
         e.Handled = true;
     }
 
@@ -884,8 +937,7 @@ public partial class EditorWindow : Window
                 ShowToast(text == null ? "A szövegfelismerés nem érhető el" : "Nem találtam szöveget");
                 return;
             }
-            Clipboard.SetText(text);
-            ShowToast($"Szöveg másolva · {text.Length} karakter");
+            ShowToast(ClipboardService.CopyText(text) ? $"Szöveg másolva · {text.Length} karakter" : ClipboardService.BusyMessage);
         }
         catch (Exception ex)
         {
@@ -916,8 +968,7 @@ public partial class EditorWindow : Window
     {
         if (!ConfirmPendingSecrets()) return;
         var bmp = Export();
-        if (ClipboardService.CopyImage(bmp))
-            ShowToast("Másolva a vágólapra");
+        ShowToast(ClipboardService.CopyImage(bmp) ? "Másolva a vágólapra" : ClipboardService.BusyMessage);
         PersistEdited(bmp);
     }
 

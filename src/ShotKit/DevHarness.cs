@@ -239,8 +239,9 @@ internal static class DevHarness
         var report = new System.Collections.Generic.List<string>();
         void Check(bool ok, string what) => report.Add((ok ? "OK    " : "FAIL  ") + what);
 
-        var svc = new HotkeyService();
-        int captures = 0, repeats = 0;
+        var svc = new HotkeyService { HookRefreshMs = 100 }; // the hook must keep working across its own replacements
+        int captures = 0, repeats = 0, texts = 0;
+        svc.CaptureText += () => texts++;
         svc.Capture += () => captures++;
         svc.CaptureRepeat += () => repeats++;
         var status = svc.Register();
@@ -254,8 +255,8 @@ internal static class DevHarness
         // Ctrl + left Alt + S = the fallback capture key. (AltGr+S must pass through, but injecting it would type into the focused app.)
         Native.keybd_event((byte)Native.VK_CONTROL, 0x1D, 0, UIntPtr.Zero);
         Native.keybd_event((byte)Native.VK_LMENU, 0x38, 0, UIntPtr.Zero);
-        Native.keybd_event(0x53, 0x1F, 0, UIntPtr.Zero);
-        Native.keybd_event(0x53, 0x1F, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+        Tap(0x53, 0x1F);
+        Tap(0x54, 0x14); // Ctrl+Alt+T = text capture
         Native.keybd_event((byte)Native.VK_LMENU, 0x38, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
         Native.keybd_event((byte)Native.VK_CONTROL, 0x1D, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
         var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -266,6 +267,8 @@ internal static class DevHarness
             Check(svc.HookHits == 2, $"hook takes PrtScn and Ctrl+PrtScn once each, key-ups swallowed (hits={svc.HookHits})");
             Check(captures == 2, $"PrtScn and Ctrl+Alt+S start exactly one capture each (captures={captures})");
             Check(repeats == 1, $"Ctrl+PrtScn repeats the previous area once (repeats={repeats})");
+            Check(texts == 1, $"Ctrl+Alt+T starts one text capture (texts={texts})");
+            Check(svc.HookRefreshes > 0, $"the hook was replaced while running (refreshes={svc.HookRefreshes})");
             if (status.Hook) OverlayKeys();
             else Done();
         };
